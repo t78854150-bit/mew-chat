@@ -162,7 +162,9 @@ class ChatRepository(
         var path = "rooms/$FIXED_PAIR_ROOM_ID"
         return try {
             val uid = requireUserId()
-            val verifiedPhone = auth.currentUser?.phoneNumber.orEmpty().ifBlank { phoneLabel }
+            val verifiedPhone = auth.currentUser?.phoneNumber.orEmpty()
+                .ifBlank { authEmailToE164(auth.currentUser?.email) }
+                .ifBlank { phoneLabel }
             val cleanPhone = verifiedPhone.trim().take(24)
             val cleanName = displayName.trim().ifBlank { cleanPhone.ifBlank { "Mew Friend" } }.take(30)
 

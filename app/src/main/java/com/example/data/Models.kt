@@ -141,6 +141,7 @@ data class ChatMessage(
 const val DEFAULT_AUTO_REPLY_TEXT = "I'm offline right now, I'll reply when I'm back."
 const val FIXED_PAIR_ROOM_ID = "mew_pair_8801703272675_8801708789802"
 val ALLOWED_E164_PHONES = setOf("+8801708789802", "+8801703272675")
+val ALLOWED_AUTH_EMAILS = setOf("8801708789802@mewchat.app", "8801703272675@mewchat.app")
 
 fun normalizeBanglaPhoneToE164(raw: String): String? {
     var digits = raw.filter { it.isDigit() }
@@ -149,5 +150,17 @@ fun normalizeBanglaPhoneToE164(raw: String): String? {
     if (digits.length == 10 && digits.startsWith("1")) digits = "880$digits"
     val e164 = "+$digits"
     return e164.takeIf { it.length in 11..15 }
+}
+
+fun phoneToAuthEmail(e164Phone: String): String {
+    val digits = e164Phone.filter { it.isDigit() }
+    return "$digits@mewchat.app"
+}
+
+fun authEmailToE164(email: String?): String {
+    val clean = email?.trim()?.lowercase().orEmpty()
+    if (!clean.endsWith("@mewchat.app")) return ""
+    val digits = clean.substringBefore("@mewchat.app").filter { it.isDigit() }
+    return if (digits.isNotEmpty()) "+$digits" else ""
 }
 

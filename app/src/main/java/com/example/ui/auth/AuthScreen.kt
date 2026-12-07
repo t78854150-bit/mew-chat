@@ -1,6 +1,5 @@
 package com.example.ui.auth
 
-import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,19 +23,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,89 +49,98 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ALLOWED_E164_PHONES
 import com.example.data.normalizeBanglaPhoneToE164
-import com.example.data.sendPhoneOtp
-import com.example.data.verifyPhoneOtp
+import com.example.data.signInWithPhoneAndPassword
+import com.example.data.signUpWithPhoneAndPassword
 import com.example.ui.theme.MewVioletBright
 import com.example.ui.theme.MewVioletPrimary
-import com.google.firebase.auth.PhoneAuthProvider
-import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: (displayName: String, e164Phone: String) -> Unit
 ) {
-    val context = LocalContext.current
-    val activity = context as? Activity
     val scope = rememberCoroutineScope()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Login, 1 = Sign Up
     var displayName by remember { mutableStateOf("") }
     var phoneInput by remember { mutableStateOf("") }
-    var otpInput by remember { mutableStateOf("") }
-    var verificationId by remember { mutableStateOf<String?>(null) }
-    var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
-    var activePhoneE164 by remember { mutableStateOf("") }
-    var resendSecondsLeft by remember { mutableIntStateOf(0) }
+    var passwordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(resendSecondsLeft) {
-        if (resendSecondsLeft > 0) {
-            delay(1000L)
-            resendSecondsLeft -= 1
-        }
-    }
-
-    fun triggerSendOtp(useResendToken: Boolean) {
+    fun submit() {
         errorMessage = null
         val isSignUp = selectedTab == 1
-        if (isSignUp && displayName.trim().isEmpty()) {
-            errorMessage = "Please enter your name."
-            return
-        }
         val normalized = normalizeBanglaPhoneToE164(phoneInput)
         if (normalized == null || normalized !in ALLOWED_E164_PHONES) {
-            errorMessage = "This number isn't allowed to use Mew Chat."
-            return
-        }
-        if (activity == null) {
-            errorMessage = "Authentication window unavailable."
+            errorMessage = "This phone number is not allowed to use Mew Chat."
             return
         }
 
-        isLoading = true
-        activePhoneE164 = normalized
-        sendPhoneOtp(
-            activity = activity,
-            e164Phone = normalized,
-            resendToken = if (useResendToken) resendToken else null,
-            scope = scope,
-            onCodeSent = { verId, token ->
-                isLoading = false
-                verificationId = verId
-                resendToken = token
-                resendSecondsLeft = 60
-            },
-            onAutoVerified = { e164 ->
-                isLoading = false
-                onAuthSuccess(displayName.trim(), e164)
-            },
-            onError = { msg ->
-                isLoading = false
-                errorMessage = msg
+        if (isSignUp) {
+            if (displayName.trim().isEmpty()) {
+                errorMessage = "Please enter your name."
+                return
             }
-        )
+            if (passwordInput.length < 6) {
+                errorMessage = "Password must be at least 6 characters."
+                return
+            }
+            if (passwordInput != confirmPasswordInput) {
+                errorMessage = "Passwords do not match."
+                return
+            }
+            isLoading = true
+            signUpWithPhoneAndPassword(
+                displayName = displayName,
+                e164Phone = normalized,
+                password = passwordInput,
+                confirmPassword = confirmPasswordInput,
+                scope = scope,
+                onSuccess = { cleanName, e164 ->
+                    isLoading = false
+                    onAuthSuccess(cleanName, e164)
+                },
+                onError = { msg ->
+                    isLoading = false
+                    errorMessage = msg
+                }
+            )
+        } else {
+            if (passwordInput.isEmpty()) {
+                errorMessage = "Please enter your password."
+                return
+            }
+            isLoading = true
+            signInWithPhoneAndPassword(
+                e164Phone = normalized,
+                password = passwordInput,
+                scope = scope,
+                onSuccess = { e164 ->
+                    isLoading = false
+                    onAuthSuccess("", e164)
+                },
+                onError = { msg ->
+                    isLoading = false
+                    errorMessage = msg
+                }
+            )
+        }
     }
 
     Box(
@@ -188,183 +196,146 @@ fun AuthScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                if (verificationId == null) {
-                    TabRow(
-                        selectedTabIndex = selectedTab,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                    ) {
-                        Tab(
-                            selected = selectedTab == 0,
-                            onClick = {
-                                selectedTab = 0
-                                errorMessage = null
-                            },
-                            text = { Text("Login") },
-                            modifier = Modifier.testTag("auth_tab_login")
-                        )
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = {
-                                selectedTab = 1
-                                errorMessage = null
-                            },
-                            text = { Text("Sign Up") },
-                            modifier = Modifier.testTag("auth_tab_signup")
-                        )
-                    }
-
-                    AnimatedVisibility(visible = selectedTab == 1) {
-                        OutlinedTextField(
-                            value = displayName,
-                            onValueChange = { if (it.length <= 30) displayName = it },
-                            label = { Text("Your name") },
-                            placeholder = { Text("Enter your name") },
-                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("auth_name_input")
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = phoneInput,
-                        onValueChange = { if (it.length <= 18) phoneInput = it },
-                        label = { Text("Phone number") },
-                        placeholder = { Text("017XXXXXXXX") },
-                        leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_phone_input")
-                    )
-
-                    Button(
-                        onClick = { triggerSendOtp(useResendToken = false) },
-                        enabled = !isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("auth_send_otp_button"),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MewVioletBright,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color.White,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            Text(
-                                text = if (selectedTab == 1) "Create account" else "Continue",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "Enter the 6-digit OTP sent to $activePhoneE164",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center
-                    )
-
-                    OutlinedTextField(
-                        value = otpInput,
-                        onValueChange = { value ->
-                            otpInput = value.filter { it.isDigit() }.take(6)
-                        },
-                        label = { Text("6-digit OTP") },
-                        placeholder = { Text("123456") },
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_otp_input")
-                    )
-
-                    Button(
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
                         onClick = {
-                            val verId = verificationId ?: return@Button
+                            selectedTab = 0
                             errorMessage = null
-                            isLoading = true
-                            verifyPhoneOtp(
-                                verificationId = verId,
-                                otpCode = otpInput,
-                                scope = scope,
-                                onSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess(displayName.trim(), activePhoneE164)
-                                },
-                                onError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                }
-                            )
                         },
-                        enabled = !isLoading,
+                        text = { Text("Login") },
+                        modifier = Modifier.testTag("auth_tab_login")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            selectedTab = 1
+                            errorMessage = null
+                        },
+                        text = { Text("Sign Up") },
+                        modifier = Modifier.testTag("auth_tab_signup")
+                    )
+                }
+
+                AnimatedVisibility(visible = selectedTab == 1) {
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { if (it.length <= 30) displayName = it },
+                        label = { Text("Name") },
+                        placeholder = { Text("Enter your name") },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("auth_verify_otp_button"),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MewVioletBright,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color.White,
-                                strokeWidth = 2.5.dp
-                            )
-                        } else {
-                            Text(
-                                text = "Verify OTP",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                            .testTag("auth_name_input")
+                    )
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = {
-                                verificationId = null
-                                otpInput = ""
-                                errorMessage = null
-                            },
-                            modifier = Modifier.testTag("auth_change_phone_button")
-                        ) {
-                            Text("Change number")
-                        }
-                        TextButton(
-                            onClick = { triggerSendOtp(useResendToken = true) },
-                            enabled = !isLoading && resendSecondsLeft == 0,
-                            modifier = Modifier.testTag("auth_resend_otp_button")
-                        ) {
-                            Text(
-                                if (resendSecondsLeft > 0) "Resend (${resendSecondsLeft}s)"
-                                else "Resend OTP"
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { if (it.length <= 18) phoneInput = it },
+                    label = { Text("Phone number") },
+                    placeholder = { Text("017XXXXXXXX") },
+                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Phone,
+                        imeAction = ImeAction.Next
+                    ),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_phone_input")
+                )
+
+                OutlinedTextField(
+                    value = passwordInput,
+                    onValueChange = { if (it.length <= 64) passwordInput = it },
+                    label = { Text("Password") },
+                    placeholder = {
+                        Text(if (selectedTab == 1) "At least 6 characters" else "Enter password")
+                    },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password"
                             )
                         }
+                    },
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = if (selectedTab == 1) ImeAction.Next else ImeAction.Done
+                    ),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_password_input")
+                )
+
+                AnimatedVisibility(visible = selectedTab == 1) {
+                    OutlinedTextField(
+                        value = confirmPasswordInput,
+                        onValueChange = { if (it.length <= 64) confirmPasswordInput = it },
+                        label = { Text("Confirm password") },
+                        placeholder = { Text("Re-enter password") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                                Icon(
+                                    imageVector = if (confirmPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (confirmPasswordVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_confirm_password_input")
+                    )
+                }
+
+                Button(
+                    onClick = { submit() },
+                    enabled = !isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("auth_submit_button"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MewVioletBright,
+                        contentColor = Color.White
+                    )
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = Color.White,
+                            strokeWidth = 2.5.dp
+                        )
+                    } else {
+                        Text(
+                            text = if (selectedTab == 1) "Sign Up" else "Login",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 

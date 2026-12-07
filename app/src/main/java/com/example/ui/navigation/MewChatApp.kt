@@ -47,6 +47,7 @@ import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
 import com.example.data.UiState
 import com.example.data.UserAccount
+import com.example.data.authEmailToE164
 import com.example.data.authStateFlow
 import com.example.data.signOutUser
 import com.example.firebase.ensureFirebaseInitialized
@@ -193,7 +194,9 @@ fun MewChatApp(
             LaunchedEffect(user.uid, accountState) {
                 val acc = (accountState as? UiState.Success)?.data
                 if (accountState is UiState.Success && acc?.activeRoomId != FIXED_PAIR_ROOM_ID) {
-                    val phone = pendingPhone.ifBlank { user.phoneNumber.orEmpty() }
+                    val phone = pendingPhone
+                        .ifBlank { user.phoneNumber.orEmpty() }
+                        .ifBlank { authEmailToE164(user.email) }
                     val name = pendingDisplayName
                         .ifBlank { acc?.displayName.orEmpty() }
                         .ifBlank { user.displayName.orEmpty() }
@@ -219,8 +222,12 @@ fun MewChatApp(
                         message = acc.message,
                         onRetry = {
                             scope.launch {
-                                val phone = pendingPhone.ifBlank { user.phoneNumber.orEmpty() }
-                                val name = pendingDisplayName.ifBlank { phone.ifBlank { "Mew Friend" } }
+                                val phone = pendingPhone
+                                    .ifBlank { user.phoneNumber.orEmpty() }
+                                    .ifBlank { authEmailToE164(user.email) }
+                                val name = pendingDisplayName
+                                    .ifBlank { user.displayName.orEmpty() }
+                                    .ifBlank { phone.ifBlank { "Mew Friend" } }
                                 chatRepo.ensureFixedPairRoom(name, phone)
                             }
                         },
@@ -242,8 +249,12 @@ fun MewChatApp(
                                 onRetry = {
                                     pairingError = null
                                     scope.launch {
-                                        val phone = pendingPhone.ifBlank { user.phoneNumber.orEmpty() }
-                                        val name = pendingDisplayName.ifBlank { phone.ifBlank { "Mew Friend" } }
+                                        val phone = pendingPhone
+                                            .ifBlank { user.phoneNumber.orEmpty() }
+                                            .ifBlank { authEmailToE164(user.email) }
+                                        val name = pendingDisplayName
+                                            .ifBlank { user.displayName.orEmpty() }
+                                            .ifBlank { phone.ifBlank { "Mew Friend" } }
                                         chatRepo.ensureFixedPairRoom(name, phone)
                                             .onFailure { pairingError = it.localizedMessage }
                                     }

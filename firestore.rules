@@ -23,9 +23,18 @@ service cloud.firestore {
     }
 
     function isAllowedPhone() {
-      return isSignedIn() &&
-        'phone_number' in request.auth.token &&
-        request.auth.token.phone_number in ['+8801708789802', '+8801703272675'];
+      return isSignedIn() && (
+        ('email' in request.auth.token &&
+          request.auth.token.email in [
+            '8801708789802@mewchat.app',
+            '8801703272675@mewchat.app'
+          ]) ||
+        ('phone_number' in request.auth.token &&
+          request.auth.token.phone_number in [
+            '+8801708789802',
+            '+8801703272675'
+          ])
+      );
     }
 
     function isOwner(userId) {

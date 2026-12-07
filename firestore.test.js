@@ -13,6 +13,9 @@ const BOB = "bob_uid_2";
 const EVE = "eve_intruder_3";
 const PHONE_1 = "+8801708789802";
 const PHONE_2 = "+8801703272675";
+const EMAIL_1 = "8801708789802@mewchat.app";
+const EMAIL_2 = "8801703272675@mewchat.app";
+const EMAIL_OTHER = "8801999999999@mewchat.app";
 const PHONE_OTHER = "+8801999999999";
 const ROOM_ID = "mew_pair_8801703272675_8801708789802";
 
@@ -86,15 +89,26 @@ function baseMessage(authorUid, senderId, members, text = "Kemon acho?") {
   };
 }
 
-test("Unauthenticated and non-allowlisted phone users cannot read or write", async () => {
+test("Unauthenticated and non-allowlisted phone/email users cannot read or write", async () => {
   const unauth = testEnv.unauthenticatedContext().firestore();
-  const eveDb = testEnv.authenticatedContext(EVE, { phone_number: PHONE_OTHER }).firestore();
-  const googleOnlyDb = testEnv.authenticatedContext(EVE).firestore();
+  const evePhoneDb = testEnv.authenticatedContext(EVE, { phone_number: PHONE_OTHER }).firestore();
+  const eveEmailDb = testEnv.authenticatedContext(EVE, { email: EMAIL_OTHER }).firestore();
+  const googleOnlyDb = testEnv.authenticatedContext(EVE, { email: "random@gmail.com" }).firestore();
 
   await assertFails(unauth.collection("users").doc(ALICE).get());
   await assertFails(unauth.collection("rooms").doc(ROOM_ID).get());
   await assertFails(
-    eveDb.collection("users").doc(EVE).set({
+    evePhoneDb.collection("users").doc(EVE).set({
+      userId: EVE,
+      displayName: "Eve",
+      phoneLabel: PHONE_OTHER,
+      activeRoomId: ROOM_ID,
+      createdAt: ts(),
+      updatedAt: ts(),
+    })
+  );
+  await assertFails(
+    eveEmailDb.collection("users").doc(EVE).set({
       userId: EVE,
       displayName: "Eve",
       phoneLabel: PHONE_OTHER,
@@ -115,9 +129,9 @@ test("Unauthenticated and non-allowlisted phone users cannot read or write", asy
   );
 });
 
-test("User account & private memory isolation for allowed phone", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE, { phone_number: PHONE_1 }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB, { phone_number: PHONE_2 }).firestore();
+test("User account & private memory isolation for allowed email-mapped phone", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE, { email: EMAIL_1 }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB, { email: EMAIL_2 }).firestore();
   const now = ts();
 
   await assertSucceeds(
@@ -154,9 +168,9 @@ test("User account & private memory isolation for allowed phone", async () => {
 });
 
 test("Auto-paired fixed room, pre-join messages, reactions, edits, and auto-reply", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE, { phone_number: PHONE_1 }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB, { phone_number: PHONE_2 }).firestore();
-  const eveDb = testEnv.authenticatedContext(EVE, { phone_number: PHONE_OTHER }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE, { email: EMAIL_1 }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB, { email: EMAIL_2 }).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE, { email: EMAIL_OTHER }).firestore();
   const now = ts();
 
   // Random room IDs are rejected; only the fixed 2-person room is allowed
