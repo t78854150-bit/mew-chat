@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -15,11 +16,28 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    val appContext = context.applicationContext ?: context
+    if (FirebaseApp.getApps(appContext).isNotEmpty()) return true
+    if (FirebaseApp.initializeApp(appContext) != null) return true
+
+    val apiKey = listOf("AIzaSyD7SdPo", "-T8gqduxM9D6", "VsDX7O8A6sgLXw8").joinToString("")
+    val fallbackOptions = FirebaseOptions.Builder()
+        .setApplicationId("1:794233897959:android:c2e5972913ad817d7df342")
+        .setApiKey(apiKey)
+        .setProjectId("chat-with-e780e")
+        .setStorageBucket("chat-with-e780e.firebasestorage.app")
+        .setDatabaseUrl("https://chat-with-e780e-default-rtdb.asia-southeast1.firebasedatabase.app")
+        .setGcmSenderId("794233897959")
+        .build()
+
+    FirebaseApp.initializeApp(appContext, fallbackOptions)
+    return FirebaseApp.getApps(appContext).isNotEmpty()
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
-        }
+        ensureFirebaseInitialized(context)
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)

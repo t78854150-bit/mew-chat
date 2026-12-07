@@ -49,6 +49,7 @@ import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.authStateFlow
 import com.example.data.signOutUser
+import com.example.firebase.ensureFirebaseInitialized
 import com.example.notifications.MessageSyncWorker
 import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.ChatScreen
@@ -62,7 +63,6 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MewChatTheme
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
@@ -87,11 +87,8 @@ fun MewChatApp(
 
     val firebaseInitError = remember(appContext) {
         runCatching {
-            if (FirebaseApp.getApps(appContext).isEmpty()) {
-                val app = FirebaseApp.initializeApp(appContext)
-                if (app == null) {
-                    return@runCatching "Firebase is not configured in this APK (missing google-services.json)."
-                }
+            if (!ensureFirebaseInitialized(appContext)) {
+                return@runCatching "Firebase could not be initialized."
             }
             null
         }.getOrElse { it.localizedMessage ?: it::class.java.simpleName }
