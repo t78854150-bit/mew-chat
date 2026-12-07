@@ -1,0 +1,6 @@
+{
+  "name": "Mew Chat",
+  "description": "Private two-person messenger with Soft Purple Glass Material 3 UI, native notifications, app lock, and MewChat AI powered by Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

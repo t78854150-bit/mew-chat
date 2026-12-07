@@ -1,0 +1,187 @@
+package com.example.notifications
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.ChatMessage
+import com.example.data.MessageType
+import com.example.media.MediaUtils
+
+object NotificationHelper {
+    const val CHANNEL_MESSAGES = "mew_messages"
+    const val CHANNEL_URGENT = "mew_urgent"
+    const val CHAT_NOTIFICATION_ID = 7001
+    const val KEY_TEXT_REPLY = "mew_key_text_reply"
+    const val EXTRA_ROOM_ID = "mew_extra_room_id"
+    const val EXTRA_PARTNER_NAME = "mew_extra_partner_name"
+
+    val URGENT_REGEX = Regex(
+        "জরুরি|জরুরী|এখনই|এক্ষুনি|তাড়াতাড়ি|বিপদ|urgent|emergency|asap|joruri|jaruri|ekhoni|ekhuni|taratari|\\bhelp\\b",
+        RegexOption.IGNORE_CASE
+    )
+    val QUESTION_REGEX = Regex(
+        "\\?|？|কি\\b|কী\\b|কেন|কখন|কোথায়|কবে|কিভাবে|\\bki\\b|\\bkeno\\b|\\bkokhon\\b|\\bkothay\\b|\\bkobe\\b|\\bkivabe\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val normalChannel = NotificationChannel(
+            CHANNEL_MESSAGES,
+            context.getString(R.string.channel_messages_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = context.getString(R.string.channel_messages_desc)
+            enableVibration(true)
+        }
+
+        val urgentChannel = NotificationChannel(
+            CHANNEL_URGENT,
+            context.getString(R.string.channel_urgent_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_urgent_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 220, 120, 220)
+        }
+
+        nm.createNotificationChannel(normalChannel)
+        nm.createNotificationChannel(urgentChannel)
+    }
+
+    fun showIncomingMessagesNotification(
+        context: Context,
+        roomId: String,
+        myName: String,
+        partnerName: String,
+        partnerAvatarBase64: String,
+        messages: List<ChatMessage>,
+        discreet: Boolean
+    ) {
+        if (messages.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        ensureChannels(context)
+
+        val isUrgent = !discreet && messages.any {
+            it.resolvedType() == MessageType.TEXT && URGENT_REGEX.containsMatchIn(it.text)
+        }
+        val channelId = if (isUrgent) CHANNEL_URGENT else CHANNEL_MESSAGES
+
+        val avatarBitmap = MediaUtils.decodeBase64Bitmap(partnerAvatarBase64)
+        val partnerPerson = Person.Builder()
+            .setName(partnerName.ifBlank { "Friend" })
+            .apply {
+                if (avatarBitmap != null) {
+                    setIcon(IconCompat.createWithBitmap(avatarBitmap))
+                }
+            }
+            .build()
+        val mePerson = Person.Builder().setName(myName.ifBlank { "Me" }).build()
+
+        val style = NotificationCompat.MessagingStyle(mePerson)
+            .setConversationTitle(partnerName)
+
+        if (discreet) {
+            val latestTs = messages.last().clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            style.addMessage(
+                context.getString(R.string.notif_discreet_body),
+                latestTs,
+                partnerPerson
+            )
+        } else {
+            messages.takeLast(5).forEach { msg ->
+                val body = when (msg.resolvedType()) {
+                    MessageType.IMAGE -> "Photo"
+                    MessageType.AUDIO -> "Voice message"
+                    MessageType.TEXT -> {
+                        val prefix = if (URGENT_REGEX.containsMatchIn(msg.text)) "Urgent: " else ""
+                        prefix + msg.text
+                    }
+                }
+                val ts = msg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                style.addMessage(body, ts, partnerPerson)
+            }
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel(context.getString(R.string.notif_reply_action))
+            .build()
+
+        val replyIntent = Intent(context, DirectReplyReceiver::class.java).apply {
+            putExtra(EXTRA_ROOM_ID, roomId)
+            putExtra(EXTRA_PARTNER_NAME, partnerName)
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            101,
+            replyIntent,
+            replyFlags
+        )
+
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            context.getString(R.string.notif_reply_action),
+            replyPendingIntent
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setStyle(style)
+            .setContentIntent(openPendingIntent)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(
+                if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
+            )
+            .setVisibility(
+                if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
+            )
+            .addAction(replyAction)
+
+        NotificationManagerCompat.from(context).notify(CHAT_NOTIFICATION_ID, builder.build())
+    }
+
+    fun cancelChatNotification(context: Context) {
+        NotificationManagerCompat.from(context).cancel(CHAT_NOTIFICATION_ID)
+    }
+}

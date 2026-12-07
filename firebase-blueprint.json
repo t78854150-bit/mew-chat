@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account root storing profile display details and current paired room ID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID." },
+        "displayName": { "type": "string", "description": "User display name (1-30 chars)." },
+        "phoneLabel": { "type": "string", "description": "Optional mobile number label shown in profile." },
+        "activeRoomId": { "type": "string", "description": "Currently paired 2-person room ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Private digital profile memory item owned strictly by one user.",
+      "type": "object",
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": ["about", "like", "dislike", "wish", "dream", "routine", "call", "style", "other"]
+        },
+        "text": { "type": "string", "description": "Fact text in Bengali/English (1-160 chars)." },
+        "createdBy": { "type": "string", "enum": ["USER", "AI"] },
+        "privateItem": { "type": "boolean", "description": "True if locked and hidden from offline auto-reply card." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "text", "createdBy", "privateItem", "createdAt", "updatedAt"]
+    },
+    "MemoryMeta": {
+      "title": "MemoryMeta",
+      "description": "Auto-learning preferences and timestamps for a user's digital profile.",
+      "type": "object",
+      "properties": {
+        "learnEnabled": { "type": "boolean" },
+        "lastLearnedEpochMs": { "type": "integer" },
+        "lastRunEpochMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["learnEnabled", "lastLearnedEpochMs", "lastRunEpochMs", "updatedAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Private 2-person chat room identified by invite code.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "memberUids": { "type": "array", "description": "Up to 2 paired Firebase UIDs." },
+        "pinnedMessageId": { "type": "string" },
+        "blockedBy": { "type": "array", "description": "UIDs currently blocking chat." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "memberUids", "pinnedMessageId", "blockedBy", "createdAt", "updatedAt"]
+    },
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "Member profile, live presence, receipts, and auto-reply settings inside a room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "phoneLabel": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "online": { "type": "boolean" },
+        "typing": { "type": "boolean" },
+        "lastSeenMs": { "type": "integer" },
+        "deliveredMs": { "type": "integer" },
+        "readMs": { "type": "integer" },
+        "sendReadReceipts": { "type": "boolean" },
+        "autoReplyEnabled": { "type": "boolean" },
+        "autoReplyAiEnabled": { "type": "boolean" },
+        "autoReplyText": { "type": "string" },
+        "publicMemoryCard": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "phoneLabel", "avatarBase64", "online", "typing",
+        "lastSeenMs", "deliveredMs", "readMs", "sendReadReceipts",
+        "autoReplyEnabled", "autoReplyAiEnabled", "autoReplyText", "publicMemoryCard",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A text, photo, or voice message in a 2-person chat room.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "senderId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO"] },
+        "text": { "type": "string" },
+        "mediaPayload": { "type": "string" },
+        "mediaDurationMs": { "type": "integer" },
+        "replyToId": { "type": "string" },
+        "reactions": { "type": "object" },
+        "starredBy": { "type": "array" },
+        "hiddenFor": { "type": "array" },
+        "deleted": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "autoReply": { "type": "boolean" },
+        "clientTimeMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "authorUid", "senderId", "memberUids", "type", "text", "mediaPayload",
+        "mediaDurationMs", "replyToId", "reactions", "starredBy", "hiddenFor",
+        "deleted", "edited", "autoReply", "clientTimeMs", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserAccount",
+      "description": "User account metadata and active room pointer."
+    },
+    "/users/{userId}/memoryItems/{itemId}": {
+      "schema": "MemoryItem",
+      "description": "Private digital profile memory items owned solely by the user."
+    },
+    "/users/{userId}/memoryMeta/{metaId}": {
+      "schema": "MemoryMeta",
+      "description": "Digital profile AI auto-learning metadata."
+    },
+    "/rooms/{roomId}": {
+      "schema": "ChatRoom",
+      "description": "Private 2-person room keyed by invite code."
+    },
+    "/rooms/{roomId}/members/{memberId}": {
+      "schema": "RoomMember",
+      "description": "Presence, profile, read receipts, and auto-reply state for each room member."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Chat messages scoped to the room's paired member UIDs."
+    }
+  }
+}

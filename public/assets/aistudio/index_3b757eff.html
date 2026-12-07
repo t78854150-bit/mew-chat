@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mew Chat</title>
+<meta name="theme-color" content="#101014">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head><body data-theme="dark">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol><symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/></symbol><symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-5-5L5 21"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol><symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol><symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></symbol><symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol><symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol><symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol><symbol id="i-checks" viewBox="0 0 24 24"><path d="m2 12 5 5 9-10M12 15l2 2 8-10"/></symbol><symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6A17 17 0 0 0 2 12s4 7 10 7a9.7 9.7 0 0 0 4.4-1"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a2 2 0 0 0 3.4 0"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol><symbol id="i-backspace" viewBox="0 0 24 24"><path d="M21 5H9l-6 7 6 7h12z"/><path d="m13 9 4 4m0-4-4 4"/></symbol><symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol><symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m14 6 4 4"/></symbol><symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17.5v.01"/></symbol><symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 1 1 3.6 2.4c-.7.3-1.1.9-1.1 1.6M12 17v.01"/></symbol></svg>
+<div id="splash"><img src="icons/logo.svg" alt="Mew Chat" class="logo"><h1>Mew Chat</h1></div>
+
+<section id="login" class="hidden">
+  <img src="icons/logo.svg" alt="" class="logo">
+  <h2>Mew Chat</h2>
+  <p class="muted">Private chat for two.</p>
+  <div class="tabs"><button id="tabIn" class="on" type="button">Login</button><button id="tabUp" type="button">Sign up</button></div>
+  <label id="nameWrap" class="hidden">Name<input id="regName" maxlength="30" autocomplete="name" placeholder="Your name"></label>
+  <label>Mobile number<input id="phone" type="tel" inputmode="tel" placeholder="+880 1XXX-XXXXXX" autocomplete="tel"></label>
+  <label>Password<div class="pw"><input id="pass" type="password" placeholder="At least 6 characters" autocomplete="current-password"><button type="button" id="eye" class="ic" aria-label="Show password"><svg class="i"><use href="#i-eye"/></svg></button></div></label>
+  <label id="confWrap" class="hidden">Confirm password<input id="pass2" type="password" placeholder="Re-enter password" autocomplete="new-password"></label>
+  <p id="loginErr" class="err"></p>
+  <button id="loginBtn" class="primary">Continue</button>
+</section>
+
+<main id="app" class="hidden">
+  <!-- CHAT -->
+  <section class="view" id="v-chat">
+    <header>
+      <div class="who" id="openPartner"><img id="pPhoto" class="avatar" alt=""><div><b id="pName">Neha</b><small id="pStatus"></small></div></div>
+      <button class="ic" id="btnSearch" aria-label="Search"><svg class="i "><use href="#i-search"/></svg></button>
+      <button class="ic" id="btnGallery" aria-label="Media"><svg class="i"><use href="#i-image"/></svg></button>
+      <button class="ic" id="btnSettings" aria-label="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
+    </header>
+    <button id="pinBar" class="hidden" type="button"></button>
+    <div id="awayCard" class="hidden"></div>
+    <div id="msgs"></div>
+    <div id="replyBar" class="hidden"><div><b id="rbName"></b><span id="rbText"></span></div><button class="ic" id="rbClose" aria-label="Cancel reply"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div id="blockBar" class="hidden"></div>
+    <div id="sugBar" class="hidden"></div>
+    <footer id="composer">
+      <button class="ic" id="btnAttach" aria-label="Send image"><svg class="i"><use href="#i-clip"/></svg></button>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+      <input id="text" placeholder="Message" autocomplete="off">
+      <button class="send" id="btnSend" aria-label="Send"><svg class="i"><use href="#i-mic"/></svg></button>
+    </footer>
+  </section>
+
+  <section class="view hidden" id="v-search"><header><button class="ic back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button><input id="q" placeholder="Search messages" autocomplete="off"></header>
+    <div class="page"><label class="starf"><input type="checkbox" id="qStar"> Starred only</label><div id="qList"></div></div></section>
+
+  <!-- PROFILE -->
+  <section class="view hidden" id="v-profile">
+    <header><button class="ic back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button><b>Profile</b></header>
+    <div class="page">
+      <div class="card center"><img id="myPhoto" class="avatar big" alt=""><button class="link" id="changePhoto">Change photo</button><input type="file" id="photoFile" accept="image/*" hidden>
+        <label>Your name<input id="myName" maxlength="30"></label><button class="primary" id="saveProfile">Save profile</button><small class="muted" id="myPhone"></small></div>
+      <div class="card center"><img id="pPhoto2" class="avatar big" alt=""><b id="pName2"></b><small class="muted" id="pPhone2"></small><small id="pStatus2"></small>
+        <button class="danger" id="blockBtn">Block</button></div>
+    </div>
+  </section>
+
+  <!-- DIGITAL PROFILE -->
+  <section class="view hidden" id="v-memory">
+    <header><button class="ic back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button><b>Digital profile</b></header>
+    <div class="page">
+      <div class="card"><small class="muted">MewChat AI আপনার নিজের লেখা মেসেজ থেকে আপনার পছন্দ, ইচ্ছা, স্বপ্ন ও অভ্যাস শিখে এখানে লিখে রাখে। শুধু আপনিই এটা দেখতে ও এডিট করতে পারেন। আপনার বন্ধুর প্রোফাইল আলাদা, আপনি সেটা দেখতে পাবেন না। খোলা-তালা (unlock) জিনিসগুলো আপনার অফলাইন অটো-রিপ্লাইয়ে কাজে লাগে; বন্ধ-তালা (lock) দেওয়া গোপন জিনিস কখনো ব্যবহার হয় না। ইচ্ছা ও স্বপ্ন নিজে থেকেই গোপন (lock) থাকে।</small>
+        <label class="starf"><input type="checkbox" class="sw" id="memLearn"> AI আমার মেসেজ থেকে শিখুক</label>
+        <div class="memrow"><small class="muted" id="memStatus"></small><button type="button" class="ai-btn" id="memNow">এখনই আপডেট করুন</button></div></div>
+      <div class="card"><div id="memList"></div></div>
+      <div class="card"><b>নিজে যোগ করুন</b><select id="memCat"><option value="like">পছন্দ</option><option value="dislike">অপছন্দ</option><option value="wish">ইচ্ছা</option><option value="dream">স্বপ্ন</option><option value="about">পরিচয়</option><option value="routine">অভ্যাস ও সময়</option><option value="call">ডাকনাম</option><option value="style">কথার ধরন</option><option value="other">অন্যান্য</option></select><input id="memNew" maxlength="120" placeholder="যেমন: আমি ক্রিকেট ভালোবাসি"><button type="button" class="primary" id="memAdd">যোগ করুন</button></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="view hidden" id="v-settings">
+    <header><button class="ic back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button><b>Settings</b></header>
+    <div class="page menu">
+      <div class="group"><button class="item" id="goMemory"><span class="tile "><svg class="i"><use href="#i-user"/></svg></span><span>Digital profile (MewChat AI)</span><svg class="i"><use href="#i-chevron"/></svg></button></div>
+      <div class="group"><button class="item" id="goProfile"><span class="tile "><svg class="i"><use href="#i-user"/></svg></span><span>Profile</span><svg class="i"><use href="#i-chevron"/></svg></button></div>
+      <div class="group"><label class="item"><span class="tile "><svg class="i"><use href="#i-sun"/></svg></span><span>Light theme</span><input type="checkbox" class="sw" id="setTheme"></label><label class="item"><span class="tile "><svg class="i"><use href="#i-bell"/></svg></span><span>Notifications</span><input type="checkbox" class="sw" id="setNotif"></label><label class="item"><span class="tile "><svg class="i"><use href="#i-checks"/></svg></span><span>Send read receipts</span><input type="checkbox" class="sw" id="setRead"></label></div>
+      <div class="group hidden" id="instRow"><button class="item" id="instBtn"><span class="tile"><svg class="i"><use href="#i-download"/></svg></span><span>Install app</span><svg class="i"><use href="#i-chevron"/></svg></button></div>
+      <div class="group"><label class="item"><span class="tile"><svg class="i"><use href="#i-shield"/></svg></span><span>App lock</span><input type="checkbox" class="sw" id="setLock"></label><button class="item hidden" id="chLock"><span class="tile"><svg class="i"><use href="#i-lock"/></svg></span><span>Change code</span><svg class="i"><use href="#i-chevron"/></svg></button></div>
+      <div class="card"><label class="starf"><input type="checkbox" class="sw" id="setAuto"> MewChat AI auto reply</label><select id="autoPick"><option value="আমি এখন অনলাইনে নেই, ফিরে এসে উত্তর দেব।">আমি এখন অনলাইনে নেই, ফিরে এসে উত্তর দেব।</option><option value="একটু ব্যস্ত আছি, পরে কথা বলছি।">একটু ব্যস্ত আছি, পরে কথা বলছি।</option><option value="এখন ঘুমাচ্ছি, সকালে মেসেজ দেব।">এখন ঘুমাচ্ছি, সকালে মেসেজ দেব।</option><option value="জরুরি হলে আমাকে কল দাও।">জরুরি হলে আমাকে কল দাও।</option><option value="">নিজের মেসেজ</option></select><input id="autoText" maxlength="150" aria-label="Auto reply message"><label class="starf"><input type="checkbox" class="sw" id="autoAi"> MewChat AI answers messages</label><small class="muted">Sends after you are offline for 2 minutes. With AI answers on, new messages sent to you and the recent chat go to Groq automatically.</small></div>
+      <div class="card"><b>Chat wallpaper</b><div id="walls"></div></div>
+      <div class="group"><button class="item" id="chPass"><span class="tile "><svg class="i"><use href="#i-lock"/></svg></span><span>Change password</span><svg class="i"><use href="#i-chevron"/></svg></button><div id="pwForm" class="hidden"><input id="pwOld" type="password" placeholder="Current password" autocomplete="current-password"><input id="pwNew" type="password" placeholder="New password (min 6)" autocomplete="new-password"><button class="primary" id="pwSave">Update password</button></div></div>
+      <div class="group"><button class="item out" id="logout"><span class="tile "><svg class="i"><use href="#i-logout"/></svg></span><span>Log out</span></button></div>
+    </div>
+  </section>
+
+  <!-- GALLERY -->
+  <section class="view hidden" id="v-gallery">
+    <header><button class="ic back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button><b>Media gallery</b></header>
+    <div class="page"><div id="grid"></div><p id="gEmpty" class="muted center hidden">No photos shared yet. Send one from the chat.</p></div>
+  </section>
+  <section class="view hidden" id="v-setup">
+    <div class="page setup"><h2>Welcome</h2><p class="muted">Add a profile photo so your chat partner can recognise you.</p>
+      <img id="suPhoto" class="avatar xl" alt=""><b id="suName"></b>
+      <button class="primary" id="suAdd">Add photo</button><button class="link" id="suSkip">Skip for now</button></div>
+  </section>
+</main>
+<div id="prog" class="hidden"><i></i></div>
+<div id="lock" class="hidden">
+  <button class="ic hidden" id="lkCancel" aria-label="Cancel"><svg class="i"><use href="#i-x"/></svg></button>
+  <img src="icons/logo.svg" class="logo" alt="">
+  <h3 id="lkTitle">Enter your code</h3>
+  <div id="lkDots"><i></i><i></i><i></i><i></i></div>
+  <p id="lkMsg"></p>
+  <div id="lkPad"></div>
+  <input id="lkPw" type="password" class="hidden" placeholder="Account password" autocomplete="current-password">
+  <button class="link" id="lkForgot">Forgot code?</button>
+</div>
+
+<div id="preview" class="hidden"><button class="ic" id="pvClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button><img id="pvImg" alt=""><a id="pvDl" download="mew-chat.jpg">Download</a></div>
+<div id="sheet" class="hidden"><div><nav id="reacts"><button type="button" data-r="👍">👍</button><button type="button" data-r="❤️">❤️</button><button type="button" data-r="😂">😂</button><button type="button" data-r="😮">😮</button><button type="button" data-r="😢">😢</button><button type="button" data-r="🙏">🙏</button><button type="button" data-a="more" aria-label="More reactions"><svg class="i"><use href="#i-plus"/></svg></button></nav><nav id="more" class="hidden"><nav id="etabs"></nav><nav id="egrid"></nav><input id="anyEmoji" placeholder="Or type any emoji" autocomplete="off"></nav><button data-a="reply">Reply</button><button data-a="edit">Edit</button><button data-a="star">Star</button><button data-a="pin">Pin</button><button data-a="copy">Copy</button><button data-a="tr">Translate</button><button data-a="sug">Suggest replies</button><button data-a="delme">Delete for me</button><button data-a="del" class="danger">Delete for everyone</button><button data-a="x">Cancel</button></div></div>
+<div id="toast" class="hidden"></div>
+<script type="module" src="app.js"></script>
+</body></html>

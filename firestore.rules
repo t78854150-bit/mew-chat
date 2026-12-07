@@ -1,0 +1,291 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedPhone() {
+      return isSignedIn() &&
+        'phone_number' in request.auth.token &&
+        request.auth.token.phone_number in ['+8801708789802', '+8801703272675'];
+    }
+
+    function isOwner(userId) {
+      return isAllowedPhone() && request.auth.uid == userId;
+    }
+
+    function roomDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function isRoomMemberByParent(roomId) {
+      return isAllowedPhone() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+        request.auth.uid in roomDoc(roomId).data.memberUids;
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
+        (!('phoneLabel' in data) || (data.phoneLabel is string && data.phoneLabel.size() <= 24)) &&
+        (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 128)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMemoryItem(data) {
+      return data.category in ['about', 'like', 'dislike', 'wish', 'dream', 'routine', 'call', 'style', 'other'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 160 &&
+        data.createdBy in ['USER', 'AI'] &&
+        data.privateItem is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMemoryMeta(data) {
+      return data.learnEnabled is bool &&
+        data.lastLearnedEpochMs is int && data.lastLearnedEpochMs >= 0 &&
+        data.lastRunEpochMs is int && data.lastRunEpochMs >= 0 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoom(data) {
+      return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+        (data.memberUids[0] is string && data.memberUids[0].size() <= 128) &&
+        (data.memberUids.size() < 2 || (data.memberUids[1] is string && data.memberUids[1].size() <= 128)) &&
+        data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128 &&
+        data.blockedBy is list && data.blockedBy.size() <= 2 &&
+        (data.blockedBy.size() == 0 || data.blockedBy[0] is string) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMember(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
+        data.phoneLabel is string && data.phoneLabel.size() <= 24 &&
+        data.avatarBase64 is string && data.avatarBase64.size() <= 240000 &&
+        data.online is bool &&
+        data.typing is bool &&
+        data.lastSeenMs is int && data.lastSeenMs >= 0 &&
+        data.deliveredMs is int && data.deliveredMs >= 0 &&
+        data.readMs is int && data.readMs >= 0 &&
+        data.sendReadReceipts is bool &&
+        data.autoReplyEnabled is bool &&
+        data.autoReplyAiEnabled is bool &&
+        data.autoReplyText is string && data.autoReplyText.size() <= 180 &&
+        data.publicMemoryCard is string && data.publicMemoryCard.size() <= 1000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+        data.senderId in data.memberUids &&
+        data.type in ['TEXT', 'IMAGE', 'AUDIO'] &&
+        data.text is string && data.text.size() <= 4000 &&
+        data.mediaPayload is string && data.mediaPayload.size() <= 680000 &&
+        data.mediaDurationMs is int && data.mediaDurationMs >= 0 &&
+        data.replyToId is string && data.replyToId.size() <= 128 &&
+        data.reactions is map && data.reactions.size() <= 2 &&
+        data.starredBy is list && data.starredBy.size() <= 2 &&
+        (data.starredBy.size() == 0 || data.starredBy[0] is string) &&
+        data.hiddenFor is list && data.hiddenFor.size() <= 2 &&
+        (data.hiddenFor.size() == 0 || data.hiddenFor[0] is string) &&
+        data.deleted is bool &&
+        data.edited is bool &&
+        data.autoReply is bool &&
+        data.clientTimeMs is int && data.clientTimeMs >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'phoneLabel', 'activeRoomId', 'createdAt', 'updatedAt']) &&
+        isValidUserAccount(incoming());
+
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneLabel', 'activeRoomId', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /memoryItems/{itemId} {
+        allow get: if isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(itemId) && isOwner(userId) &&
+          incoming().keys().hasAll(['category', 'text', 'createdBy', 'privateItem', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['category', 'text', 'createdBy', 'privateItem', 'createdAt', 'updatedAt']) &&
+          isValidMemoryItem(incoming());
+
+        allow update: if isValidId(itemId) && isOwner(userId) &&
+          isValidMemoryItem(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'text', 'createdBy', 'privateItem', 'updatedAt']);
+
+        allow delete: if isValidId(itemId) && isOwner(userId);
+      }
+
+      match /memoryMeta/{metaId} {
+        allow get: if isValidId(metaId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create, update: if isValidId(metaId) && isOwner(userId) &&
+          incoming().keys().hasAll(['learnEnabled', 'lastLearnedEpochMs', 'lastRunEpochMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['learnEnabled', 'lastLearnedEpochMs', 'lastRunEpochMs', 'updatedAt']) &&
+          isValidMemoryMeta(incoming());
+
+        allow delete: if isValidId(metaId) && isOwner(userId);
+      }
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isAllowedPhone() && isValidId(roomId) &&
+        (request.auth.uid in existing().memberUids || existing().memberUids.size() < 2);
+
+      allow list: if isAllowedPhone() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isAllowedPhone() && isValidId(roomId) &&
+        roomId == 'mew_pair_8801703272675_8801708789802' &&
+        incoming().creatorId == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        incoming().memberUids[0] == request.auth.uid &&
+        incoming().keys().hasAll(['creatorId', 'memberUids', 'pinnedMessageId', 'blockedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['creatorId', 'memberUids', 'pinnedMessageId', 'blockedBy', 'createdAt', 'updatedAt']) &&
+        isValidRoom(incoming());
+
+      allow update: if isAllowedPhone() && isValidId(roomId) &&
+        isValidRoom(incoming()) &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            existing().memberUids.size() == 1 &&
+            incoming().memberUids.size() == 2 &&
+            existing().memberUids[0] in incoming().memberUids &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          ) ||
+          (
+            request.auth.uid in existing().memberUids &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMessageId', 'blockedBy', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAllowedPhone() && isValidId(roomId) && request.auth.uid in existing().memberUids;
+
+      match /members/{memberId} {
+        allow get: if isValidId(memberId) && isRoomMemberByParent(roomId);
+
+        allow create: if isValidId(memberId) && isOwner(memberId) &&
+          isRoomMemberByParent(roomId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll([
+            'userId', 'displayName', 'phoneLabel', 'avatarBase64', 'online', 'typing',
+            'lastSeenMs', 'deliveredMs', 'readMs', 'sendReadReceipts',
+            'autoReplyEnabled', 'autoReplyAiEnabled', 'autoReplyText', 'publicMemoryCard',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'displayName', 'phoneLabel', 'avatarBase64', 'online', 'typing',
+            'lastSeenMs', 'deliveredMs', 'readMs', 'sendReadReceipts',
+            'autoReplyEnabled', 'autoReplyAiEnabled', 'autoReplyText', 'publicMemoryCard',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidMember(incoming());
+
+        allow update: if isValidId(memberId) && isOwner(memberId) &&
+          isRoomMemberByParent(roomId) &&
+          isValidMember(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'phoneLabel', 'avatarBase64', 'online', 'typing',
+            'lastSeenMs', 'deliveredMs', 'readMs', 'sendReadReceipts',
+            'autoReplyEnabled', 'autoReplyAiEnabled', 'autoReplyText', 'publicMemoryCard',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(memberId) && isOwner(memberId);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId) && isRoomMemberByParent(roomId);
+
+        allow list: if isRoomMemberByParent(roomId);
+
+        allow create: if isValidId(messageId) &&
+          isRoomMemberByParent(roomId) &&
+          incoming().authorUid == request.auth.uid &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().memberUids == roomDoc(roomId).data.memberUids &&
+          (incoming().autoReply == true || incoming().senderId == request.auth.uid) &&
+          incoming().keys().hasAll([
+            'authorUid', 'senderId', 'memberUids', 'type', 'text', 'mediaPayload',
+            'mediaDurationMs', 'replyToId', 'reactions', 'starredBy', 'hiddenFor',
+            'deleted', 'edited', 'autoReply', 'clientTimeMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'authorUid', 'senderId', 'memberUids', 'type', 'text', 'mediaPayload',
+            'mediaDurationMs', 'replyToId', 'reactions', 'starredBy', 'hiddenFor',
+            'deleted', 'edited', 'autoReply', 'clientTimeMs', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidMessage(incoming());
+
+        allow update: if isValidId(messageId) &&
+          isRoomMemberByParent(roomId) &&
+          isValidMessage(incoming()) &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().senderId == existing().senderId &&
+          incoming().memberUids == existing().memberUids &&
+          incoming().autoReply == existing().autoReply &&
+          incoming().clientTimeMs == existing().clientTimeMs &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'hiddenFor', 'updatedAt']) ||
+            (
+              existing().senderId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'text', 'mediaPayload', 'type', 'reactions', 'starredBy', 'edited', 'deleted', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(messageId) &&
+          isRoomMemberByParent(roomId) &&
+          existing().senderId == request.auth.uid;
+      }
+    }
+  }
+}

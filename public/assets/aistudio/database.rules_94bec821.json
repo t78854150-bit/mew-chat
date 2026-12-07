@@ -1,0 +1,16 @@
+{
+  "rules": {
+    "chat": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "presence": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "state": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "blocks": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "config": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "profiles": { ".read": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')", ".write": "auth != null && (auth.token.email == '8801708789802@mewchat.app' || auth.token.email == '8801703272675@mewchat.app')" },
+    "memory": {
+      "$uid": {
+        ".read": "auth != null && auth.token.email == $uid + '@mewchat.app'",
+        ".write": "auth != null && auth.token.email == $uid + '@mewchat.app'"
+      }
+    }
+  }
+}
