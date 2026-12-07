@@ -40,6 +40,10 @@ jobs:
 
       - name: Prepare signing keystore and environment file
         run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing from the repository! Without it, Firebase crashes on app launch."
+            exit 1
+          fi
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then

@@ -1,15 +1,31 @@
 package com.example
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -17,16 +33,92 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.firebase.configureAppCheck
 import com.example.notifications.NotificationHelper
 import com.example.ui.navigation.MewChatApp
+import com.example.ui.theme.MewChatTheme
+
+private const val CRASH_PREFS = "mew_crash_diag"
+private const val CRASH_TRACE_KEY = "last_crash_trace"
+
+private class MewUncaughtHandler(
+    private val appContext: Context,
+    private val delegate: Thread.UncaughtExceptionHandler?
+) : Thread.UncaughtExceptionHandler {
+    override fun uncaughtException(thread: Thread, throwable: Throwable) {
+        runCatching {
+            val summary = buildString {
+                appendLine("${throwable::class.java.simpleName}: ${throwable.message}")
+                appendLine()
+                append(throwable.stackTraceToString().take(1800))
+            }
+            appContext.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(CRASH_TRACE_KEY, summary)
+                .commit()
+        }
+        delegate?.uncaughtException(thread, throwable)
+    }
+}
 
 class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val currentHandler = Thread.getDefaultUncaughtExceptionHandler()
+        if (currentHandler !is MewUncaughtHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(
+                MewUncaughtHandler(applicationContext, currentHandler)
+            )
+        }
+
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
-        enableEdgeToEdge()
-        NotificationHelper.ensureChannels(this)
+        runCatching { configureAppCheck(this, intent) }
+        runCatching { enableEdgeToEdge() }
+        runCatching { NotificationHelper.ensureChannels(this) }
+
+        val crashPrefs = getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+        val previousCrash = crashPrefs.getString(CRASH_TRACE_KEY, null)
 
         setContent {
+            var crashReport by remember { mutableStateOf(previousCrash) }
+
+            if (!crashReport.isNullOrBlank()) {
+                MewChatTheme(darkTheme = true) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                            .systemBarsPadding()
+                            .padding(20.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "App Crash Report",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Please screenshot this message if the app keeps closing:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = crashReport.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                crashPrefs.edit().remove(CRASH_TRACE_KEY).apply()
+                                crashReport = null
+                            }
+                        ) {
+                            Text("Continue")
+                        }
+                    }
+                }
+                return@setContent
+            }
+
             val lifecycleOwner = LocalLifecycleOwner.current
             var isForeground by remember { mutableStateOf(true) }
             var backgroundedAtMs by remember { mutableLongStateOf(0L) }
@@ -70,6 +162,6 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        NotificationHelper.cancelChatNotification(this)
+        runCatching { NotificationHelper.cancelChatNotification(this) }
     }
 }
