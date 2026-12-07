@@ -185,6 +185,10 @@ test("Auto-paired fixed room, pre-join messages, reactions, edits, and auto-repl
     })
   );
 
+  // Alice checks fixed room existence before creating it (matches Kotlin ensureFixedPairRoom flow)
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).get());
+  await assertFails(aliceDb.collection("rooms").doc("RANDOM1").get());
+
   // Alice signs up first, creates fixed room, and sends a message before Bob joins
   await assertSucceeds(
     aliceDb.collection("rooms").doc(ROOM_ID).set({

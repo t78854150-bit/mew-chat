@@ -52,6 +52,7 @@ import com.example.data.authStateFlow
 import com.example.data.signOutUser
 import com.example.firebase.ensureFirebaseInitialized
 import com.example.notifications.MessageSyncWorker
+import com.example.notifications.MewListenerService
 import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
@@ -162,6 +163,7 @@ fun MewChatApp(
                 onSuccess = { isLocked = false },
                 onForgotResetSignOut = {
                     isLocked = false
+                    MewListenerService.syncState(appContext, false)
                     scope.launch {
                         prefsRepo.setCachedRoomId("")
                         signOutUser(scope)
@@ -173,6 +175,9 @@ fun MewChatApp(
 
         val user = currentUser
         if (user == null) {
+            LaunchedEffect(Unit) {
+                MewListenerService.syncState(appContext, false)
+            }
             AuthScreen(
                 onAuthSuccess = { name, phone ->
                     pendingDisplayName = name
@@ -232,6 +237,7 @@ fun MewChatApp(
                             }
                         },
                         onSignOut = {
+                            MewListenerService.syncState(appContext, false)
                             scope.launch {
                                 prefsRepo.setCachedRoomId("")
                                 signOutUser(scope)
@@ -260,6 +266,7 @@ fun MewChatApp(
                                     }
                                 },
                                 onSignOut = {
+                                    MewListenerService.syncState(appContext, false)
                                     scope.launch {
                                         prefsRepo.setCachedRoomId("")
                                         signOutUser(scope)
@@ -289,6 +296,21 @@ fun MewChatApp(
 
                             LaunchedEffect(appContext, roomId) {
                                 MessageSyncWorker.schedule(appContext)
+                            }
+
+                            LaunchedEffect(
+                                appContext,
+                                roomId,
+                                isForeground,
+                                settings.notificationsEnabled,
+                                settings.instantNotifications
+                            ) {
+                                val shouldRun = settings.notificationsEnabled && settings.instantNotifications
+                                if (!shouldRun) {
+                                    MewListenerService.syncState(appContext, false)
+                                } else if (isForeground) {
+                                    MewListenerService.syncState(appContext, true)
+                                }
                             }
 
                             LaunchedEffect(isForeground) {
@@ -376,6 +398,7 @@ fun MewChatApp(
                                             onOpenMemory = { navController.navigate(ROUTE_MEMORY) },
                                             onRequestPinFlow = { mode -> activePinModal = mode },
                                             onSignOut = {
+                                                MewListenerService.syncState(appContext, false)
                                                 scope.launch {
                                                     chatRepo.updatePresence(roomId, online = false, typing = false)
                                                     prefsRepo.setCachedRoomId("")

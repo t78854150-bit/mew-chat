@@ -8,6 +8,8 @@
     <string name="channel_messages_desc">Real-time messages from your Mew Chat partner</string>
     <string name="channel_urgent_name">Urgent Messages</string>
     <string name="channel_urgent_desc">High-priority alerts for urgent messages</string>
+    <string name="channel_listener_name">Background Connection</string>
+    <string name="channel_listener_desc">Keeps instant message notifications active when app is closed</string>
     <string name="notif_reply_action">Reply</string>
     <string name="notif_discreet_body">New private message</string>
 </resources>

@@ -20,6 +20,8 @@ import com.example.data.UiState
 import com.example.media.MediaUtils
 import com.example.media.VoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
+import com.example.notifications.AppVisibilityTracker
+import com.example.notifications.MewListenerService
 import com.example.notifications.NotificationHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -194,7 +196,10 @@ class ChatViewModel(
                 if (seenMessageIds.isEmpty() && list.isNotEmpty()) {
                     seenMessageIds.addAll(list.map { it.id })
                     val maxTs = list.maxOfOrNull { it.clientTimeMs } ?: 0L
-                    if (maxTs > 0L) prefsRepo.updateLastNotifiedClientMs(maxTs)
+                    if (maxTs > 0L) {
+                        NotificationHelper.markDispatchedUpTo(maxTs)
+                        prefsRepo.updateLastNotifiedClientMs(maxTs)
+                    }
                     checkAwayOnResume(settings.lastActiveEpochMs, list)
                 } else {
                     val freshFromPartner = list.filter { m ->
@@ -217,6 +222,8 @@ class ChatViewModel(
                                 messages = freshFromPartner,
                                 discreet = settings.discreetNotifications
                             )
+                        } else {
+                            NotificationHelper.markDispatchedUpTo(maxFreshTs)
                         }
                         prefsRepo.updateLastNotifiedClientMs(maxFreshTs)
                     }
@@ -242,6 +249,7 @@ class ChatViewModel(
 
     fun onForegroundStateChanged(foreground: Boolean) {
         isAppForeground = foreground
+        AppVisibilityTracker.isAppForeground = foreground
         viewModelScope.launch {
             chatRepo.updatePresence(roomId, online = foreground, typing = false)
             if (foreground) {
@@ -260,6 +268,7 @@ class ChatViewModel(
 
     fun onChatVisibilityChanged(visible: Boolean) {
         isChatScreenVisible = visible
+        AppVisibilityTracker.isChatScreenVisible = visible
         if (visible && isAppForeground) {
             NotificationHelper.cancelChatNotification(appContext)
             val list = (messagesState.value as? UiState.Success)?.data.orEmpty()
@@ -845,7 +854,17 @@ class ChatViewModel(
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setNotificationsEnabled(enabled) }
+        viewModelScope.launch {
+            prefsRepo.setNotificationsEnabled(enabled)
+            MewListenerService.syncState(appContext, enabled && localSettings.value.instantNotifications)
+        }
+    }
+
+    fun setInstantNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setInstantNotifications(enabled)
+            MewListenerService.syncState(appContext, enabled && localSettings.value.notificationsEnabled)
+        }
     }
 
     fun setDiscreetNotifications(enabled: Boolean) {

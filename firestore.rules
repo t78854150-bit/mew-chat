@@ -179,7 +179,8 @@ service cloud.firestore {
 
     match /rooms/{roomId} {
       allow get: if isAllowedPhone() && isValidId(roomId) &&
-        (request.auth.uid in existing().memberUids || existing().memberUids.size() < 2);
+        roomId == 'mew_pair_8801703272675_8801708789802' &&
+        (resource == null || request.auth.uid in existing().memberUids || existing().memberUids.size() < 2);
 
       allow list: if isAllowedPhone() && request.auth.uid in resource.data.memberUids;
 

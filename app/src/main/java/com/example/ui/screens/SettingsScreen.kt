@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -29,9 +32,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Button
@@ -55,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +74,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DEFAULT_AUTO_REPLY_TEXT
 import com.example.ui.chat.ChatViewModel
@@ -115,11 +125,44 @@ fun SettingsScreen(
     }
     var presetMenuOpen by remember { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var sysNotifAllowed by remember {
+        mutableStateOf(
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED)
+        )
+    }
+    var askedNotifOnce by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                sysNotifAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        viewModel.setNotificationsEnabled(granted)
-        if (!granted) viewModel.showToast("Notification permission denied")
+        askedNotifOnce = true
+        sysNotifAllowed = granted && NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (granted) {
+            viewModel.setNotificationsEnabled(true)
+        } else {
+            viewModel.showToast("Notification permission denied. Tap Notification Permission to open Settings.")
+        }
     }
 
     Scaffold(
@@ -200,6 +243,18 @@ fun SettingsScreen(
                         }
                     )
                     ToggleRow(
+                        title = "Always-On Instant Alerts",
+                        subtitle = "Stay connected even when app is closed (shows quiet status bar icon)",
+                        checked = settings.instantNotifications && settings.notificationsEnabled,
+                        tag = "settings_instant_notifications_switch",
+                        onCheckedChange = { wantInstant ->
+                            if (wantInstant && !settings.notificationsEnabled) {
+                                viewModel.setNotificationsEnabled(true)
+                            }
+                            viewModel.setInstantNotificationsEnabled(wantInstant)
+                        }
+                    )
+                    ToggleRow(
                         title = "Discreet Lock-Screen Preview",
                         subtitle = "Hide message text in notifications",
                         checked = settings.discreetNotifications,
@@ -212,6 +267,52 @@ fun SettingsScreen(
                         checked = myMember?.sendReadReceipts ?: true,
                         tag = "settings_read_receipts_switch",
                         onCheckedChange = { viewModel.updateReadReceipts(it) }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    NavRow(
+                        icon = Icons.Default.NotificationsActive,
+                        title = "Notification Permission",
+                        subtitle = when {
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && sysNotifAllowed ->
+                                "Allowed automatically on Android 12 or lower — tap for channel settings"
+                            sysNotifAllowed ->
+                                "Allowed — tap to open system notification settings"
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotifOnce ->
+                                "Tap to allow notification permission"
+                            else ->
+                                "Blocked in system settings — tap to enable"
+                        },
+                        tag = "settings_notif_permission_row",
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !sysNotifAllowed &&
+                                !askedNotifOnce
+                            ) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(notifIntent) }
+                                    .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    NavRow(
+                        icon = Icons.Default.BatteryChargingFull,
+                        title = "Battery & Background Settings",
+                        subtitle = "Set Battery to Unrestricted so alerts arrive instantly when closed",
+                        tag = "settings_battery_row",
+                        onClick = {
+                            val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                            runCatching { context.startActivity(appSettingsIntent) }
+                        }
                     )
                 }
 

@@ -21,6 +21,7 @@ data class LocalSettings(
     val darkTheme: Boolean = true,
     val wallpaperIndex: Int = 0,
     val notificationsEnabled: Boolean = true,
+    val instantNotifications: Boolean = true,
     val discreetNotifications: Boolean = false,
     val appLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
@@ -36,6 +37,7 @@ class LocalPreferencesRepository(private val context: Context) {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val WALLPAPER_INDEX = intPreferencesKey("wallpaper_index")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val INSTANT_NOTIFICATIONS = booleanPreferencesKey("instant_notifications")
         val DISCREET_NOTIFICATIONS = booleanPreferencesKey("discreet_notifications")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val PIN_HASH = stringPreferencesKey("pin_hash")
@@ -51,6 +53,7 @@ class LocalPreferencesRepository(private val context: Context) {
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             wallpaperIndex = prefs[Keys.WALLPAPER_INDEX] ?: 0,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            instantNotifications = prefs[Keys.INSTANT_NOTIFICATIONS] ?: true,
             discreetNotifications = prefs[Keys.DISCREET_NOTIFICATIONS] ?: false,
             appLockEnabled = pinHash.isNotEmpty(),
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
@@ -72,6 +75,10 @@ class LocalPreferencesRepository(private val context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setInstantNotifications(enabled: Boolean) {
+        dataStore.edit { it[Keys.INSTANT_NOTIFICATIONS] = enabled }
     }
 
     suspend fun setDiscreetNotifications(enabled: Boolean) {

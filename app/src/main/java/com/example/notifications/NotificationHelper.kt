@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -20,13 +21,35 @@ import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.media.MediaUtils
 
+object AppVisibilityTracker {
+    @Volatile
+    var isAppForeground: Boolean = false
+
+    @Volatile
+    var isChatScreenVisible: Boolean = false
+
+    fun isChatActiveInForeground(): Boolean = isAppForeground && isChatScreenVisible
+}
+
 object NotificationHelper {
     const val CHANNEL_MESSAGES = "mew_messages"
     const val CHANNEL_URGENT = "mew_urgent"
+    const val CHANNEL_LISTENER = "mew_background_listener"
     const val CHAT_NOTIFICATION_ID = 7001
+    const val LISTENER_NOTIFICATION_ID = 7002
     const val KEY_TEXT_REPLY = "mew_key_text_reply"
     const val EXTRA_ROOM_ID = "mew_extra_room_id"
     const val EXTRA_PARTNER_NAME = "mew_extra_partner_name"
+
+    @Volatile
+    private var lastDispatchedMaxTs: Long = 0L
+
+    @Synchronized
+    fun markDispatchedUpTo(clientMs: Long) {
+        if (clientMs > lastDispatchedMaxTs) {
+            lastDispatchedMaxTs = clientMs
+        }
+    }
 
     val URGENT_REGEX = Regex(
         "জরুরি|জরুরী|এখনই|এক্ষুনি|তাড়াতাড়ি|বিপদ|urgent|emergency|asap|joruri|jaruri|ekhoni|ekhuni|taratari|\\bhelp\\b",
@@ -60,8 +83,45 @@ object NotificationHelper {
             vibrationPattern = longArrayOf(0, 220, 120, 220)
         }
 
+        val listenerChannel = NotificationChannel(
+            CHANNEL_LISTENER,
+            context.getString(R.string.channel_listener_name),
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = context.getString(R.string.channel_listener_desc)
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
+
         nm.createNotificationChannel(normalChannel)
         nm.createNotificationChannel(urgentChannel)
+        nm.createNotificationChannel(listenerChannel)
+    }
+
+    fun buildListenerNotification(context: Context): Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, CHANNEL_LISTENER)
+            .setSmallIcon(R.drawable.ic_mew_notif)
+            .setContentTitle("Mew Chat")
+            .setContentText("Connected for instant message alerts")
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
     }
 
     fun showIncomingMessagesNotification(
@@ -74,6 +134,13 @@ object NotificationHelper {
         discreet: Boolean
     ) {
         if (messages.isEmpty()) return
+        val batchMaxTs = messages.maxOfOrNull { it.clientTimeMs } ?: 0L
+        synchronized(this) {
+            if (batchMaxTs > 0L && batchMaxTs <= lastDispatchedMaxTs) return
+            if (batchMaxTs > lastDispatchedMaxTs) {
+                lastDispatchedMaxTs = batchMaxTs
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ActivityCompat.checkSelfPermission(
                 context,
@@ -165,7 +232,7 @@ object NotificationHelper {
             .build()
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_mew_notif)
             .setStyle(style)
             .setContentIntent(openPendingIntent)
             .setAutoCancel(true)
