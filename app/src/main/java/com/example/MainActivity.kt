@@ -70,6 +70,7 @@ class MainActivity : FragmentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        handleSendIntent(intent)
         runCatching { configureAppCheck(this, intent) }
         runCatching { enableEdgeToEdge() }
         runCatching { NotificationHelper.ensureChannels(this) }
@@ -163,6 +164,16 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleSendIntent(intent)
         runCatching { NotificationHelper.cancelChatNotification(this) }
+    }
+
+    private fun handleSendIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            if (!sharedText.isNullOrBlank()) {
+                com.example.data.SharedIntentHandler.pendingSharedText = sharedText.trim()
+            }
+        }
     }
 }

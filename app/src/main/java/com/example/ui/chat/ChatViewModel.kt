@@ -196,6 +196,24 @@ class ChatViewModel(
         viewModelScope.launch {
             prefsRepo.setCachedRoomId(roomId)
             chatRepo.updatePresence(roomId, online = true, typing = false)
+            val pending = com.example.data.SharedIntentHandler.pendingSharedText
+            if (!pending.isNullOrBlank()) {
+                com.example.data.SharedIntentHandler.pendingSharedText = null
+                val room = (roomState.value as? UiState.Success)?.data
+                if (room != null && room.memberUids.isNotEmpty()) {
+                    chatRepo.sendMessage(
+                        roomId = roomId,
+                        memberUids = room.memberUids,
+                        type = MessageType.TEXT,
+                        text = pending
+                    ).onSuccess {
+                        queueOfflineAutoReply()
+                        scheduleMemoryLearning()
+                    }
+                } else {
+                    _composerText.value = pending
+                }
+            }
         }
         observeIncomingNotificationsAndReceipts()
         observeMemoryCardSync()

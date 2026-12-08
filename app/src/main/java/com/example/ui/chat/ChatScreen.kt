@@ -133,6 +133,7 @@ fun ChatScreen(
     var selectedMessageForSheet by remember { mutableStateOf<ChatMessage?>(null) }
     var fullScreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showImageSourceDialog by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
@@ -143,6 +144,24 @@ fun ChatScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             pendingEditorUris = uris
+        }
+    }
+
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            viewModel.sendPreparedPhotos(listOf(com.example.ui.media.PreparedPhotoSend(bitmap = bitmap, caption = "", isHd = false)))
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraPreviewLauncher.launch(null)
+        } else {
+            viewModel.showToast("Camera permission is needed to take photo")
         }
     }
 
@@ -624,11 +643,7 @@ fun ChatScreen(
                             verticalAlignment = Alignment.Bottom
                         ) {
                             IconButton(
-                                onClick = {
-                                    multiPhotoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
+                                onClick = { showImageSourceDialog = true },
                                 modifier = Modifier.testTag("composer_photo_button")
                             ) {
                                 Icon(
@@ -768,6 +783,44 @@ fun ChatScreen(
                     modifier = Modifier.testTag("exit_confirm_no")
                 ) {
                     Text("No")
+                }
+            }
+        )
+    }
+
+    if (showImageSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showImageSourceDialog = false },
+            title = { Text("Send Photo") },
+            text = { Text("Choose photo source.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showImageSourceDialog = false
+                        multiPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                ) {
+                    Text("Select From Gallery")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showImageSourceDialog = false
+                        if (ContextCompat.checkSelfPermission(
+                                context,
+                                android.Manifest.permission.CAMERA
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            cameraPreviewLauncher.launch(null)
+                        } else {
+                            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                        }
+                    }
+                ) {
+                    Text("Take Photo with Camera")
                 }
             }
         )

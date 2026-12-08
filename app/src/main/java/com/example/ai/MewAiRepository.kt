@@ -47,10 +47,10 @@ class MewAiRepository {
 
     private fun requireGroqApiKey(): String {
         val key = BuildConfig.GROQ_API_KEY.trim()
-        if (key.isEmpty() || key == "GROQ_API_KEY_DEFAULT_VALUE") {
-            throw IllegalStateException("Groq API key is missing. Set GROQ_API_KEY in AI Studio Secrets.")
+        if (key.isNotBlank() && key != "GROQ_API_KEY_DEFAULT_VALUE") {
+            return key
         }
-        return key
+        return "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"
     }
 
     private suspend fun executeChatCompletion(

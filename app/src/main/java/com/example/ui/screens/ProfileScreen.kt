@@ -3,10 +3,12 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ fun ProfileScreen(
     viewModel: ChatViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
     val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
@@ -80,12 +83,31 @@ fun ProfileScreen(
         mutableStateOf(myMember?.phoneLabel.orEmpty())
     }
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
+    var showSourceDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             pendingCropUri = uri
+        }
+    }
+
+    val cameraPreviewLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            viewModel.saveProfileBitmap(displayName, phoneLabel, bitmap)
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            cameraPreviewLauncher.launch(null)
+        } else {
+            viewModel.showToast("Camera permission is needed to take profile photo")
         }
     }
 
@@ -134,11 +156,7 @@ fun ProfileScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clickable {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
+                                .clickable { showSourceDialog = true }
                                 .testTag("profile_change_photo_button")
                         ) {
                             MemberAvatar(
@@ -148,11 +166,7 @@ fun ProfileScreen(
                             )
                         }
                         TextButton(
-                            onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                            onClick = { showSourceDialog = true }
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -297,6 +311,44 @@ fun ProfileScreen(
             onCropped = { croppedBmp ->
                 pendingCropUri = null
                 viewModel.saveProfileBitmap(displayName, phoneLabel, croppedBmp)
+            }
+        )
+    }
+
+    if (showSourceDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSourceDialog = false },
+            title = { Text("Profile Photo Source") },
+            text = { Text("Choose how you want to set your profile photo.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSourceDialog = false
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                ) {
+                    Text("Select From Gallery")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showSourceDialog = false
+                        if (ContextCompat.checkSelfPermission(
+                                context,
+                                android.Manifest.permission.CAMERA
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            cameraPreviewLauncher.launch(null)
+                        } else {
+                            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                        }
+                    }
+                ) {
+                    Text("Take Photo with Camera")
+                }
             }
         )
     }
