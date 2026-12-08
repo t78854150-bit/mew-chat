@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -18,49 +20,122 @@ import java.io.File
 import java.io.FileOutputStream
 
 object MediaUtils {
-    suspend fun compressUriToBase64(
+
+    suspend fun loadEditableBitmap(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 960,
-        maxBytes: Int = 420_000
-    ): String? = withContext(Dispatchers.IO) {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: return@withContext null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-        var sampleSize = 1
-        while (bounds.outWidth / sampleSize > maxDimension * 2 || bounds.outHeight / sampleSize > maxDimension * 2) {
-            sampleSize *= 2
-        }
-        val decoded = BitmapFactory.decodeByteArray(
-            rawBytes,
-            0,
-            rawBytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        ) ?: return@withContext null
+        maxDimension: Int = 1800
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            val rawBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
+                    val maxSide = maxOf(info.size.width, info.size.height)
+                    if (maxSide > maxDimension && maxSide > 0) {
+                        val scale = maxDimension.toFloat() / maxSide
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                var sampleSize = 1
+                while (bounds.outWidth / sampleSize > maxDimension * 2 ||
+                    bounds.outHeight / sampleSize > maxDimension * 2
+                ) {
+                    sampleSize *= 2
+                }
+                BitmapFactory.decodeByteArray(
+                    rawBytes,
+                    0,
+                    rawBytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                )
+            } ?: return@withContext null
 
-        val ratio = minOf(1f, maxDimension.toFloat() / maxOf(decoded.width, decoded.height))
+            val ratio = minOf(1f, maxDimension.toFloat() / maxOf(rawBitmap.width, rawBitmap.height))
+            if (ratio < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    rawBitmap,
+                    (rawBitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (rawBitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled !== rawBitmap) rawBitmap.recycle()
+                scaled
+            } else {
+                rawBitmap
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun rotateBitmap90(bitmap: Bitmap): Bitmap {
+        val matrix = Matrix().apply { postRotate(90f) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    fun cropBitmapNormalized(
+        bitmap: Bitmap,
+        leftFrac: Float,
+        topFrac: Float,
+        rightFrac: Float,
+        bottomFrac: Float
+    ): Bitmap {
+        val l = (leftFrac.coerceIn(0f, 0.95f) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+        val t = (topFrac.coerceIn(0f, 0.95f) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+        val r = (rightFrac.coerceIn(0.05f, 1f) * bitmap.width).toInt().coerceIn(l + 1, bitmap.width)
+        val b = (bottomFrac.coerceIn(0.05f, 1f) * bitmap.height).toInt().coerceIn(t + 1, bitmap.height)
+        return Bitmap.createBitmap(bitmap, l, t, (r - l).coerceAtLeast(1), (b - t).coerceAtLeast(1))
+    }
+
+    suspend fun compressBitmapToBase64(
+        bitmap: Bitmap,
+        maxDimension: Int = 960,
+        maxBytes: Int = 240_000,
+        startQuality: Int = 82
+    ): String = withContext(Dispatchers.Default) {
+        val ratio = minOf(1f, maxDimension.toFloat() / maxOf(bitmap.width, bitmap.height))
         val scaled = if (ratio < 1f) {
             Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * ratio).toInt().coerceAtLeast(1),
-                (decoded.height * ratio).toInt().coerceAtLeast(1),
+                bitmap,
+                (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                (bitmap.height * ratio).toInt().coerceAtLeast(1),
                 true
             )
-        } else decoded
+        } else bitmap
 
-        var quality = 80
+        var quality = startQuality
         var outBytes: ByteArray
         do {
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
             outBytes = baos.toByteArray()
-            quality -= 10
+            quality -= 8
         } while (outBytes.size > maxBytes && quality >= 30)
 
-        if (scaled !== decoded) decoded.recycle()
-        scaled.recycle()
+        if (scaled !== bitmap) scaled.recycle()
         Base64.encodeToString(outBytes, Base64.NO_WRAP)
+    }
+
+    suspend fun compressUriToBase64(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int = 960,
+        maxBytes: Int = 420_000
+    ): String? {
+        val bmp = loadEditableBitmap(context, uri, maxDimension) ?: return null
+        val encoded = compressBitmapToBase64(bmp, maxDimension, maxBytes)
+        bmp.recycle()
+        return encoded
     }
 
     fun decodeBase64Bitmap(base64: String): Bitmap? = try {
@@ -105,7 +180,9 @@ object MediaUtils {
 class VoiceNoteRecorder(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
-    private var startMs: Long = 0L
+    private var segmentStartMs: Long = 0L
+    private var accumulatedMs: Long = 0L
+    private var paused: Boolean = false
 
     fun start(): Boolean {
         stopAndDiscard()
@@ -130,7 +207,9 @@ class VoiceNoteRecorder(private val context: Context) {
             }
             recorder = r
             outputFile = file
-            startMs = System.currentTimeMillis()
+            accumulatedMs = 0L
+            segmentStartMs = System.currentTimeMillis()
+            paused = false
             true
         } catch (_: Exception) {
             stopAndDiscard()
@@ -138,12 +217,61 @@ class VoiceNoteRecorder(private val context: Context) {
         }
     }
 
+    fun pause(): Boolean {
+        val r = recorder ?: return false
+        if (paused) return true
+        return try {
+            r.pause()
+            accumulatedMs += (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+            paused = true
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun resume(): Boolean {
+        val r = recorder ?: return false
+        if (!paused) return true
+        return try {
+            r.resume()
+            segmentStartMs = System.currentTimeMillis()
+            paused = false
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isPaused(): Boolean = paused
+
+    fun currentElapsedMs(): Long {
+        if (recorder == null) return 0L
+        return if (paused) {
+            accumulatedMs
+        } else {
+            accumulatedMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+        }
+    }
+
+    fun getNormalizedAmplitude(): Float {
+        if (recorder == null || paused) return 0.14f
+        val maxAmp = try {
+            recorder?.maxAmplitude ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        return ((maxAmp / 18_000f).coerceIn(0f, 1f) * 0.85f + 0.15f).coerceIn(0.15f, 1f)
+    }
+
     fun stopAndEncode(): Pair<String, Long>? {
         val r = recorder ?: return null
         val file = outputFile
-        val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        val duration = currentElapsedMs().coerceAtLeast(0L)
         recorder = null
         outputFile = null
+        accumulatedMs = 0L
+        paused = false
         return try {
             r.stop()
             r.release()
@@ -172,6 +300,9 @@ class VoiceNoteRecorder(private val context: Context) {
         recorder = null
         outputFile?.delete()
         outputFile = null
+        accumulatedMs = 0L
+        segmentStartMs = 0L
+        paused = false
     }
 }
 
@@ -179,17 +310,81 @@ class VoiceNotePlayer(private val context: Context) {
     private var player: MediaPlayer? = null
     private var currentId: String? = null
     private var tempFile: File? = null
+    private var playbackSpeed: Float = 1f
+
+    fun activeMessageId(): String? = currentId
 
     fun isPlaying(messageId: String): Boolean = currentId == messageId && player?.isPlaying == true
+
+    fun currentPositionMs(): Int = try {
+        player?.currentPosition ?: 0
+    } catch (_: Exception) {
+        0
+    }
+
+    fun currentDurationMs(): Int = try {
+        player?.duration ?: 0
+    } catch (_: Exception) {
+        0
+    }
+
+    fun currentSpeed(): Float = playbackSpeed
+
+    fun cycleSpeed(): Float {
+        playbackSpeed = when (playbackSpeed) {
+            1f -> 1.5f
+            1.5f -> 2f
+            else -> 1f
+        }
+        applySpeed()
+        return playbackSpeed
+    }
+
+    private fun applySpeed() {
+        val mp = player ?: return
+        try {
+            if (mp.isPlaying) {
+                mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun seekToFraction(messageId: String, fraction: Float) {
+        if (currentId != messageId) return
+        val mp = player ?: return
+        try {
+            val dur = mp.duration
+            if (dur > 0) {
+                val target = (dur * fraction.coerceIn(0f, 1f)).toInt()
+                mp.seekTo(target)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun toggle(
         messageId: String,
         base64Audio: String,
         onStateChange: (playingId: String?) -> Unit
     ) {
-        if (currentId == messageId && player?.isPlaying == true) {
-            stop()
-            onStateChange(null)
+        if (currentId == messageId && player != null) {
+            val mp = player!!
+            if (mp.isPlaying) {
+                try {
+                    mp.pause()
+                } catch (_: Exception) {}
+                onStateChange(null)
+            } else {
+                try {
+                    mp.start()
+                    applySpeed()
+                    onStateChange(messageId)
+                } catch (_: Exception) {
+                    stop()
+                    onStateChange(null)
+                }
+            }
             return
         }
         stop()
@@ -209,6 +404,7 @@ class VoiceNotePlayer(private val context: Context) {
             }
             player = mp
             currentId = messageId
+            applySpeed()
             onStateChange(messageId)
         } catch (_: Exception) {
             stop()

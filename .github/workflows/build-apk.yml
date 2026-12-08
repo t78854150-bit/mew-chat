@@ -52,6 +52,11 @@ jobs:
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
+          if [ -n "${GROQ_KEY:-}" ]; then
+            printf "GROQ_API_KEY=%s\n" "$GROQ_KEY" > .env
+          fi
+        env:
+          GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace

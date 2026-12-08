@@ -50,7 +50,6 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.data.LocalPreferencesRepository
-import com.example.ui.theme.MewVioletBright
 import kotlinx.coroutines.launch
 
 enum class LockMode {
@@ -203,11 +202,11 @@ fun AppLockOverlay(
                                 .size(15.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (filled) MewVioletBright else MaterialTheme.colorScheme.surface
+                                    if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
                                 )
                                 .border(
                                     2.dp,
-                                    if (filled) MewVioletBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     CircleShape
                                 )
                         )

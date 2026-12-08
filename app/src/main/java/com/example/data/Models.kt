@@ -132,7 +132,7 @@ data class ChatMessage(
 
     fun previewText(): String = when {
         deleted -> "Deleted message"
-        resolvedType() == MessageType.IMAGE -> "Photo"
+        resolvedType() == MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "Photo"
         resolvedType() == MessageType.AUDIO -> "Voice message"
         else -> text
     }

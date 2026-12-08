@@ -1,6 +1,7 @@
 package com.example.ui.chat
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -23,6 +24,8 @@ import com.example.media.VoiceNoteRecorder
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MewListenerService
 import com.example.notifications.NotificationHelper
+import com.example.ui.media.PreparedPhotoSend
+import com.example.ui.theme.AppThemeStyle
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -144,8 +147,29 @@ class ChatViewModel(
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
+    private val _isRecordingPaused = MutableStateFlow(false)
+    val isRecordingPaused: StateFlow<Boolean> = _isRecordingPaused.asStateFlow()
+
+    private val _recordingElapsedMs = MutableStateFlow(0L)
+    val recordingElapsedMs: StateFlow<Long> = _recordingElapsedMs.asStateFlow()
+
+    private val _recordingAmplitudes = MutableStateFlow<List<Float>>(emptyList())
+    val recordingAmplitudes: StateFlow<List<Float>> = _recordingAmplitudes.asStateFlow()
+
     private val _playingAudioId = MutableStateFlow<String?>(null)
     val playingAudioId: StateFlow<String?> = _playingAudioId.asStateFlow()
+
+    private val _activeAudioId = MutableStateFlow<String?>(null)
+    val activeAudioId: StateFlow<String?> = _activeAudioId.asStateFlow()
+
+    private val _audioProgress = MutableStateFlow(0f)
+    val audioProgress: StateFlow<Float> = _audioProgress.asStateFlow()
+
+    private val _audioPositionMs = MutableStateFlow(0L)
+    val audioPositionMs: StateFlow<Long> = _audioPositionMs.asStateFlow()
+
+    private val _audioSpeed = MutableStateFlow(1f)
+    val audioSpeed: StateFlow<Float> = _audioSpeed.asStateFlow()
 
     private val _awaySummary = MutableStateFlow(AwaySummaryState())
     val awaySummary: StateFlow<AwaySummaryState> = _awaySummary.asStateFlow()
@@ -161,6 +185,8 @@ class ChatViewModel(
     private var typingJob: Job? = null
     private var autoReplyJob: Job? = null
     private var learnSoonJob: Job? = null
+    private var recordMeterJob: Job? = null
+    private var audioProgressJob: Job? = null
     private var autoReplyInFlight = false
     private var lastSyncedPublicCard: String? = null
     private var awayCheckedOnOpen = false
@@ -411,76 +437,175 @@ class ChatViewModel(
         }
     }
 
-    fun sendImages(uris: List<Uri>) {
+    fun sendPreparedPhotos(photos: List<PreparedPhotoSend>) {
         val room = (roomState.value as? UiState.Success)?.data ?: return
-        if (isChatBlocked(room) || uris.isEmpty()) return
+        if (isChatBlocked(room) || photos.isEmpty()) return
 
         viewModelScope.launch {
             var sent = 0
-            uris.forEachIndexed { idx, uri ->
-                showToast("Sending photo ${idx + 1} of ${uris.size}…")
-                val b64 = MediaUtils.compressUriToBase64(appContext, uri)
-                if (!b64.isNullOrBlank()) {
+            photos.forEachIndexed { idx, photo ->
+                showToast("Sending photo ${idx + 1} of ${photos.size}…")
+                val maxDim = if (photo.isHd) 1600 else 960
+                val maxBytes = if (photo.isHd) 490_000 else 240_000
+                val b64 = MediaUtils.compressBitmapToBase64(photo.bitmap, maxDimension = maxDim, maxBytes = maxBytes)
+                if (b64.isNotBlank()) {
                     val replyId = _replyTo.value?.id.orEmpty()
                     chatRepo.sendMessage(
                         roomId = roomId,
                         memberUids = room.memberUids,
                         type = MessageType.IMAGE,
+                        text = photo.caption,
                         mediaPayload = b64,
                         replyToId = replyId
                     ).onSuccess {
                         sent++
                         _replyTo.value = null
+                    }.onFailure { err ->
+                        showToast(err.localizedMessage ?: "Failed to send photo")
                     }
                 }
             }
-            showToast("Sent $sent of ${uris.size} photos")
-            if (sent > 0) queueOfflineAutoReply()
+            if (sent > 0) {
+                showToast(if (photos.size == 1) "Photo sent" else "Sent $sent of ${photos.size} photos")
+                queueOfflineAutoReply()
+            }
         }
     }
 
-    fun toggleVoiceRecording() {
+    fun startVoiceRecording() {
         val room = (roomState.value as? UiState.Success)?.data ?: return
-        if (isChatBlocked(room)) return
+        if (isChatBlocked(room) || _isRecording.value) return
+        if (voiceRecorder.start()) {
+            _isRecording.value = true
+            _isRecordingPaused.value = false
+            _recordingElapsedMs.value = 0L
+            _recordingAmplitudes.value = emptyList()
+            startRecordMeterLoop()
+        } else {
+            showToast("Microphone unavailable")
+        }
+    }
 
-        if (_isRecording.value) {
-            _isRecording.value = false
-            val encoded = voiceRecorder.stopAndEncode()
-            if (encoded == null) {
-                showToast("Voice message too short or too large")
-                return
-            }
-            val (b64, durationMs) = encoded
-            val replyId = _replyTo.value?.id.orEmpty()
-            _replyTo.value = null
-            viewModelScope.launch {
-                chatRepo.sendMessage(
-                    roomId = roomId,
-                    memberUids = room.memberUids,
-                    type = MessageType.AUDIO,
-                    mediaPayload = b64,
-                    mediaDurationMs = durationMs,
-                    replyToId = replyId
-                ).onSuccess {
-                    queueOfflineAutoReply()
-                }.onFailure {
-                    showToast("Couldn't send voice message")
-                }
+    fun pauseOrResumeVoiceRecording() {
+        if (!_isRecording.value) return
+        if (voiceRecorder.isPaused()) {
+            if (voiceRecorder.resume()) {
+                _isRecordingPaused.value = false
             }
         } else {
-            if (voiceRecorder.start()) {
-                _isRecording.value = true
-                showToast("Recording… tap stop to send")
-            } else {
-                showToast("Microphone unavailable")
+            if (voiceRecorder.pause()) {
+                _isRecordingPaused.value = true
+            }
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        recordMeterJob?.cancel()
+        recordMeterJob = null
+        voiceRecorder.stopAndDiscard()
+        _isRecording.value = false
+        _isRecordingPaused.value = false
+        _recordingElapsedMs.value = 0L
+        _recordingAmplitudes.value = emptyList()
+    }
+
+    fun sendVoiceRecording() {
+        val room = (roomState.value as? UiState.Success)?.data ?: return
+        if (!_isRecording.value || isChatBlocked(room)) return
+        recordMeterJob?.cancel()
+        recordMeterJob = null
+        _isRecording.value = false
+        _isRecordingPaused.value = false
+
+        val encoded = voiceRecorder.stopAndEncode()
+        _recordingElapsedMs.value = 0L
+        _recordingAmplitudes.value = emptyList()
+
+        if (encoded == null) {
+            showToast("Voice message too short or too large")
+            return
+        }
+        val (b64, durationMs) = encoded
+        val replyId = _replyTo.value?.id.orEmpty()
+        _replyTo.value = null
+        viewModelScope.launch {
+            chatRepo.sendMessage(
+                roomId = roomId,
+                memberUids = room.memberUids,
+                type = MessageType.AUDIO,
+                mediaPayload = b64,
+                mediaDurationMs = durationMs,
+                replyToId = replyId
+            ).onSuccess {
+                queueOfflineAutoReply()
+            }.onFailure {
+                showToast("Couldn't send voice message")
+            }
+        }
+    }
+
+    private fun startRecordMeterLoop() {
+        recordMeterJob?.cancel()
+        recordMeterJob = viewModelScope.launch {
+            while (_isRecording.value) {
+                _recordingElapsedMs.value = voiceRecorder.currentElapsedMs()
+                if (!_isRecordingPaused.value) {
+                    val amp = voiceRecorder.getNormalizedAmplitude()
+                    _recordingAmplitudes.value = (_recordingAmplitudes.value + amp).takeLast(28)
+                }
+                delay(90L)
             }
         }
     }
 
     fun toggleAudioPlayback(message: ChatMessage) {
         if (message.mediaPayload.isBlank()) return
+        val wasSame = _activeAudioId.value == message.id
         voicePlayer.toggle(message.id, message.mediaPayload) { playingId ->
             _playingAudioId.value = playingId
+            val currentActive = voicePlayer.activeMessageId()
+            _activeAudioId.value = currentActive
+            if (currentActive == null) {
+                audioProgressJob?.cancel()
+                _audioProgress.value = 0f
+                _audioPositionMs.value = 0L
+            } else if (playingId != null) {
+                startAudioProgressLoop()
+            } else if (wasSame) {
+                // Paused in place; keep progress frozen
+                audioProgressJob?.cancel()
+            }
+        }
+        if (voicePlayer.activeMessageId() == message.id && _playingAudioId.value != null) {
+            startAudioProgressLoop()
+        }
+    }
+
+    fun seekAudio(message: ChatMessage, fraction: Float) {
+        if (_activeAudioId.value != message.id) return
+        val clamped = fraction.coerceIn(0f, 1f)
+        voicePlayer.seekToFraction(message.id, clamped)
+        _audioProgress.value = clamped
+        val dur = voicePlayer.currentDurationMs().takeIf { it > 0 }?.toLong() ?: message.mediaDurationMs
+        _audioPositionMs.value = (dur * clamped).toLong()
+    }
+
+    fun cycleAudioSpeed() {
+        _audioSpeed.value = voicePlayer.cycleSpeed()
+    }
+
+    private fun startAudioProgressLoop() {
+        audioProgressJob?.cancel()
+        audioProgressJob = viewModelScope.launch {
+            while (_playingAudioId.value != null) {
+                val dur = voicePlayer.currentDurationMs()
+                val pos = voicePlayer.currentPositionMs()
+                if (dur > 0) {
+                    _audioProgress.value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    _audioPositionMs.value = pos.toLong()
+                }
+                delay(60L)
+            }
         }
     }
 
@@ -833,30 +958,44 @@ class ChatViewModel(
         }
     }
 
+    fun saveProfileBitmap(displayName: String, phoneLabel: String, bitmap: Bitmap) {
+        viewModelScope.launch {
+            showToast("Updating photo…")
+            val avatarB64 = MediaUtils.compressBitmapToBase64(bitmap, maxDimension = 256, maxBytes = 75_000)
+            chatRepo.updateProfile(roomId, displayName, phoneLabel, avatarB64)
+                .onSuccess { showToast("Profile photo updated") }
+                .onFailure { showToast(it.localizedMessage ?: "Couldn't update photo") }
+        }
+    }
+
     fun updateReadReceipts(enabled: Boolean) {
         viewModelScope.launch {
             chatRepo.updateReadReceiptsSetting(roomId, enabled)
+                .onSuccess { showToast(if (enabled) "Read receipts on" else "Read receipts off") }
+                .onFailure { showToast("Couldn't update read receipts") }
         }
     }
 
-    fun updateAutoReply(enabled: Boolean, aiEnabled: Boolean, text: String) {
+    fun updateAutoReply(enabled: Boolean, aiEnabled: Boolean, text: String, notice: String? = null) {
         viewModelScope.launch {
             chatRepo.updateAutoReplySettings(roomId, enabled, aiEnabled, text)
+                .onSuccess { if (!notice.isNullOrBlank()) showToast(notice) }
+                .onFailure { showToast("Couldn't update auto-reply") }
         }
     }
 
-    fun setDarkTheme(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setDarkTheme(enabled) }
-    }
-
-    fun setWallpaperIndex(index: Int) {
-        viewModelScope.launch { prefsRepo.setWallpaperIndex(index) }
+    fun setAppTheme(theme: AppThemeStyle) {
+        viewModelScope.launch {
+            prefsRepo.setAppTheme(theme)
+            showToast("Theme changed to ${theme.label}")
+        }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setNotificationsEnabled(enabled)
             MewListenerService.syncState(appContext, enabled && localSettings.value.instantNotifications)
+            showToast(if (enabled) "Notifications turned on" else "Notifications turned off")
         }
     }
 
@@ -864,21 +1003,28 @@ class ChatViewModel(
         viewModelScope.launch {
             prefsRepo.setInstantNotifications(enabled)
             MewListenerService.syncState(appContext, enabled && localSettings.value.notificationsEnabled)
+            showToast(if (enabled) "Always-On Instant Alerts enabled" else "Always-On Instant Alerts disabled")
         }
     }
 
     fun setDiscreetNotifications(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setDiscreetNotifications(enabled) }
+        viewModelScope.launch {
+            prefsRepo.setDiscreetNotifications(enabled)
+            showToast(if (enabled) "Discreet preview on" else "Discreet preview off")
+        }
     }
 
     fun setBiometricLockEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setBiometricLockEnabled(enabled) }
+        viewModelScope.launch {
+            prefsRepo.setBiometricLockEnabled(enabled)
+            showToast(if (enabled) "Biometric unlock enabled" else "Biometric unlock disabled")
+        }
     }
 
     fun disableAppLock() {
         viewModelScope.launch {
             prefsRepo.clearPin()
-            showToast("App lock off")
+            showToast("App lock turned off")
         }
     }
 
@@ -890,10 +1036,18 @@ class ChatViewModel(
         }
     }
 
-    fun savePhotoToGallery(base64: String) {
-        viewModelScope.launch {
-            val ok = MediaUtils.saveBase64ImageToGallery(appContext, base64)
-            showToast(if (ok) "Saved to Pictures/MewChat" else "Couldn't save photo")
+    suspend fun savePhotoOnceWithFeedback(base64: String): String {
+        val photoKey = prefsRepo.photoKeyFor(base64)
+        val snapshot = prefsRepo.getSnapshot()
+        if (photoKey in snapshot.savedPhotoKeys) {
+            return "Already saved to gallery"
+        }
+        val ok = MediaUtils.saveBase64ImageToGallery(appContext, base64)
+        return if (ok) {
+            prefsRepo.markPhotoSaved(photoKey)
+            "Saved to Pictures/MewChat"
+        } else {
+            "Couldn't save photo"
         }
     }
 
@@ -909,6 +1063,8 @@ class ChatViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        recordMeterJob?.cancel()
+        audioProgressJob?.cancel()
         voiceRecorder.stopAndDiscard()
         voicePlayer.stop()
     }

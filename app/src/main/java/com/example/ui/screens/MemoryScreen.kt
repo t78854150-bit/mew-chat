@@ -58,8 +58,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.MemoryCategory
 import com.example.data.MemoryItem
 import com.example.ui.chat.ChatViewModel
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.graphics.Color
+import com.example.ui.theme.LocalMewThemeExtras
 import com.example.ui.theme.MewQuestionAmber
-import com.example.ui.theme.MewVioletBright
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -125,10 +127,19 @@ fun MemoryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val extras = LocalMewThemeExtras.current
                             Text("Auto-learn from chat", style = MaterialTheme.typography.titleMedium)
                             Switch(
                                 checked = memoryMeta.learnEnabled,
                                 onCheckedChange = { viewModel.setMemoryLearnEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                                    uncheckedThumbColor = extras.switchOffThumb,
+                                    uncheckedTrackColor = extras.switchOffTrack,
+                                    uncheckedBorderColor = extras.switchOffBorder
+                                ),
                                 modifier = Modifier.testTag("memory_auto_learn_switch")
                             )
                         }
@@ -140,7 +151,7 @@ fun MemoryScreen(
                                 .height(48.dp)
                                 .testTag("memory_learn_now_button"),
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MewVioletBright)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
                             if (isLearning) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -225,7 +236,7 @@ fun MemoryScreen(
                             Text(
                                 text = cat.labelBn,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MewVioletBright
+                                color = MaterialTheme.colorScheme.primary
                             )
                             items.forEach { item ->
                                 Surface(

@@ -1,15 +1,20 @@
 package com.example.ui.chat
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -40,12 +44,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,7 +66,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,9 +86,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
 import com.example.data.UiState
+import com.example.ui.media.ImageReviewEditorDialog
 import com.example.ui.theme.MewOnlineGreen
-import com.example.ui.theme.MewUrgentRed
-import com.example.ui.theme.MewVioletBright
+import com.example.ui.theme.appChatBackgroundBrush
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -110,7 +116,14 @@ fun ChatScreen(
     val aiBusyIds by viewModel.aiBusyIds.collectAsStateWithLifecycle()
     val replySuggestions by viewModel.replySuggestions.collectAsStateWithLifecycle()
     val isRecording by viewModel.isRecording.collectAsStateWithLifecycle()
+    val isRecordingPaused by viewModel.isRecordingPaused.collectAsStateWithLifecycle()
+    val recordingElapsedMs by viewModel.recordingElapsedMs.collectAsStateWithLifecycle()
+    val recordingAmplitudes by viewModel.recordingAmplitudes.collectAsStateWithLifecycle()
     val playingAudioId by viewModel.playingAudioId.collectAsStateWithLifecycle()
+    val activeAudioId by viewModel.activeAudioId.collectAsStateWithLifecycle()
+    val audioProgress by viewModel.audioProgress.collectAsStateWithLifecycle()
+    val audioPositionMs by viewModel.audioPositionMs.collectAsStateWithLifecycle()
+    val audioSpeed by viewModel.audioSpeed.collectAsStateWithLifecycle()
     val awaySummary by viewModel.awaySummary.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
@@ -118,14 +131,18 @@ fun ChatScreen(
     val listState = rememberLazyListState()
 
     var selectedMessageForSheet by remember { mutableStateOf<ChatMessage?>(null) }
-    var fullScreenPhotoBase64 by remember { mutableStateOf<String?>(null) }
+    var fullScreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
     var flashedId by remember { mutableStateOf<String?>(null) }
+    var initialScrollDone by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.sendImages(uris)
+            pendingEditorUris = uris
         }
     }
 
@@ -133,7 +150,7 @@ fun ChatScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            viewModel.toggleVoiceRecording()
+            viewModel.startVoiceRecording()
         } else {
             viewModel.showToast("Microphone permission is needed for voice messages")
         }
@@ -143,9 +160,26 @@ fun ChatScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
 
+    BackHandler {
+        when {
+            fullScreenPhoto != null -> fullScreenPhoto = null
+            pendingEditorUris.isNotEmpty() -> pendingEditorUris = emptyList()
+            selectedMessageForSheet != null -> selectedMessageForSheet = null
+            editingMessage != null || replyTo != null -> viewModel.cancelReplyOrEdit()
+            else -> showExitConfirmDialog = true
+        }
+    }
+
     DisposableEffect(Unit) {
         viewModel.onChatVisibilityChanged(true)
         onDispose { viewModel.onChatVisibilityChanged(false) }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(15_000L)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -174,9 +208,30 @@ fun ChatScreen(
     }
     val messageMap = remember(allMessages) { allMessages.associateBy { it.id } }
 
-    LaunchedEffect(visibleMessages.size) {
+    val showScrollToBottom by remember(visibleMessages.size) {
+        derivedStateOf {
+            visibleMessages.isNotEmpty() && listState.canScrollForward
+        }
+    }
+
+    LaunchedEffect(visibleMessages.size, highlightMessageId) {
         if (visibleMessages.isNotEmpty() && highlightMessageId == null) {
-            listState.animateScrollToItem(visibleMessages.lastIndex)
+            val targetIdx = if (partnerMember?.typing == true) visibleMessages.size else visibleMessages.lastIndex
+            if (!initialScrollDone) {
+                listState.scrollToItem(targetIdx)
+                initialScrollDone = true
+            } else {
+                val lastSenderIsMe = visibleMessages.lastOrNull()?.senderId == viewModel.currentUserId
+                if (lastSenderIsMe || !listState.canScrollForward) {
+                    listState.animateScrollToItem(targetIdx)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(partnerMember?.typing) {
+        if (partnerMember?.typing == true && visibleMessages.isNotEmpty() && !listState.canScrollForward) {
+            listState.animateScrollToItem(visibleMessages.size)
         }
     }
 
@@ -184,6 +239,7 @@ fun ChatScreen(
         if (!highlightMessageId.isNullOrBlank()) {
             val idx = visibleMessages.indexOfFirst { it.id == highlightMessageId }
             if (idx >= 0) {
+                initialScrollDone = true
                 listState.animateScrollToItem(idx)
                 flashedId = highlightMessageId
                 delay(1800L)
@@ -199,13 +255,13 @@ fun ChatScreen(
         partnerMember == null -> "Waiting for friend…"
         partnerMember?.typing == true -> "typing…"
         partnerMember?.online == true -> "Online"
-        else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L)
+        else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L, nowMs)
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(wallpaperBrush(localSettings.wallpaperIndex, localSettings.darkTheme))
+            .background(appChatBackgroundBrush())
     ) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -276,7 +332,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .border(1.dp, MewVioletBright.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
                     ) {
@@ -371,7 +427,11 @@ fun ChatScreen(
                                             repliedMessage = msg.replyToId.takeIf { it.isNotBlank() }?.let { messageMap[it] },
                                             aiOutput = aiResults[msg.id],
                                             isAiBusy = msg.id in aiBusyIds,
+                                            activeAudioId = activeAudioId,
                                             isPlayingAudio = playingAudioId == msg.id,
+                                            audioProgress = audioProgress,
+                                            audioPositionMs = audioPositionMs,
+                                            audioSpeed = audioSpeed,
                                             isHighlighted = flashedId == msg.id,
                                             onLongPress = { selectedMessageForSheet = msg },
                                             onSwipeReply = { viewModel.startReply(msg) },
@@ -387,12 +447,64 @@ fun ChatScreen(
                                                 }
                                             },
                                             onToggleReaction = { emoji -> viewModel.toggleReaction(msg, emoji) },
-                                            onImageClick = { b64 -> fullScreenPhotoBase64 = b64 },
+                                            onImageClick = { b64, cap -> fullScreenPhoto = b64 to cap },
                                             onPlayAudio = { viewModel.toggleAudioPlayback(msg) },
+                                            onSeekAudio = { frac -> viewModel.seekAudio(msg, frac) },
+                                            onCycleAudioSpeed = { viewModel.cycleAudioSpeed() },
                                             onTranscribeAudio = { viewModel.transcribeVoiceMessage(msg) }
                                         )
                                     }
+
+                                    if (partnerMember?.typing == true) {
+                                        item(key = "partner_typing_indicator") {
+                                            TypingIndicatorBubble(
+                                                partnerName = partnerName,
+                                                partnerAvatarBase64 = partnerMember?.avatarBase64.orEmpty()
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                    }
+
+                    // WhatsApp-style Scroll-to-Bottom floating button when scrolled up
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showScrollToBottom,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 14.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            shadowElevation = 6.dp,
+                            tonalElevation = 4.dp,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                    CircleShape
+                                )
+                                .clickable {
+                                    scope.launch {
+                                        val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                        listState.animateScrollToItem(lastIdx)
+                                    }
+                                }
+                                .testTag("chat_scroll_to_bottom_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardDoubleArrowDown,
+                                    contentDescription = "Scroll to latest message",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }
@@ -447,7 +559,7 @@ fun ChatScreen(
                                 Text(
                                     text = activeBannerTitle.orEmpty(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MewVioletBright
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
                                     text = activeBannerText.orEmpty(),
@@ -482,6 +594,15 @@ fun ChatScreen(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
+                } else if (isRecording) {
+                    VoiceRecordingBar(
+                        elapsedMs = recordingElapsedMs,
+                        isPaused = isRecordingPaused,
+                        amplitudes = recordingAmplitudes,
+                        onDiscard = { viewModel.cancelVoiceRecording() },
+                        onTogglePause = { viewModel.pauseOrResumeVoiceRecording() },
+                        onSend = { viewModel.sendVoiceRecording() }
+                    )
                 } else {
                     Surface(
                         modifier = Modifier
@@ -534,30 +655,25 @@ fun ChatScreen(
 
                             IconButton(
                                 onClick = {
-                                    if (isRecording) {
-                                        viewModel.toggleVoiceRecording()
+                                    val hasMic = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasMic) {
+                                        viewModel.startVoiceRecording()
                                     } else {
-                                        val hasMic = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasMic) {
-                                            viewModel.toggleVoiceRecording()
-                                        } else {
-                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        }
+                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (isRecording) MewUrgentRed.copy(alpha = 0.2f) else Color.Transparent)
                                     .testTag("composer_mic_button")
                             ) {
                                 Icon(
-                                    imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                                    contentDescription = if (isRecording) "Stop and send voice message" else "Record voice message",
-                                    tint = if (isRecording) MewUrgentRed else MaterialTheme.colorScheme.primary
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Record voice message",
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                             }
 
@@ -568,7 +684,7 @@ fun ChatScreen(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (composerText.isNotBlank()) MewVioletBright
+                                        if (composerText.isNotBlank()) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                     .testTag("composer_send_button")
@@ -610,11 +726,50 @@ fun ChatScreen(
         )
     }
 
-    fullScreenPhotoBase64?.let { b64 ->
+    fullScreenPhoto?.let { (b64, caption) ->
         FullScreenPhotoDialog(
             base64 = b64,
-            onDismiss = { fullScreenPhotoBase64 = null },
-            onSave = { viewModel.savePhotoToGallery(b64) }
+            caption = caption,
+            onDismiss = { fullScreenPhoto = null },
+            onSaveWithFeedback = { viewModel.savePhotoOnceWithFeedback(b64) }
+        )
+    }
+
+    if (pendingEditorUris.isNotEmpty()) {
+        ImageReviewEditorDialog(
+            initialUris = pendingEditorUris,
+            onDismiss = { pendingEditorUris = emptyList() },
+            onSend = { prepared ->
+                pendingEditorUris = emptyList()
+                viewModel.sendPreparedPhotos(prepared)
+            }
+        )
+    }
+
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            title = { Text("Exit Mew Chat?") },
+            text = { Text("Do you want to close Mew Chat?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        (context as? Activity)?.finish()
+                    },
+                    modifier = Modifier.testTag("exit_confirm_yes")
+                ) {
+                    Text("Yes")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showExitConfirmDialog = false },
+                    modifier = Modifier.testTag("exit_confirm_no")
+                ) {
+                    Text("No")
+                }
+            }
         )
     }
 }

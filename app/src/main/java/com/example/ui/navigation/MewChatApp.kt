@@ -63,6 +63,7 @@ import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.MewChatTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -97,7 +98,7 @@ fun MewChatApp(
     }
 
     if (firebaseInitError != null) {
-        MewChatTheme(darkTheme = true) {
+        MewChatTheme(appTheme = AppThemeStyle.DARK) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -149,7 +150,7 @@ fun MewChatApp(
         }
     }
 
-    MewChatTheme(darkTheme = settings?.darkTheme ?: true) {
+    MewChatTheme(appTheme = settings?.appTheme ?: AppThemeStyle.LIGHT) {
         if (!splashDone || settings == null) {
             SplashScreen()
             return@MewChatTheme

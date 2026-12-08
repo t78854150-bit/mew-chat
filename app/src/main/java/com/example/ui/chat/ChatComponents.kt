@@ -3,14 +3,24 @@ package com.example.ui.chat
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,13 +41,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
@@ -50,11 +66,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -70,62 +93,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.RoomMember
 import com.example.media.MediaUtils
 import com.example.notifications.NotificationHelper
-import com.example.ui.theme.MewBubbleGradientEnd
-import com.example.ui.theme.MewBubbleGradientStart
-import com.example.ui.theme.MewLavenderLight
+import com.example.ui.theme.LocalMewThemeExtras
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.MewQuestionAmber
+import com.example.ui.theme.MewReadTickBlue
 import com.example.ui.theme.MewUrgentRed
-import com.example.ui.theme.MewVioletBright
-import com.example.ui.theme.MewVioletPrimary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
-
-@Composable
-fun wallpaperBrush(index: Int, darkTheme: Boolean): Brush {
-    val bg = MaterialTheme.colorScheme.background
-    return when (index) {
-        1 -> Brush.verticalGradient(
-            listOf(
-                Color(if (darkTheme) 0xFF28194A else 0xFFEDE4FF),
-                bg
-            )
-        )
-        2 -> Brush.verticalGradient(
-            listOf(
-                Color(if (darkTheme) 0xFF1A2547 else 0xFFE3ECFF),
-                Color(if (darkTheme) 0xFF161229 else 0xFFF7F5FC)
-            )
-        )
-        3 -> Brush.verticalGradient(
-            listOf(
-                Color(if (darkTheme) 0xFF311635 else 0xFFFCE7F3),
-                bg
-            )
-        )
-        4 -> Brush.verticalGradient(
-            listOf(
-                Color(if (darkTheme) 0xFF13262B else 0xFFE0F2FE),
-                Color(if (darkTheme) 0xFF18122B else 0xFFF5F3FF)
-            )
-        )
-        else -> Brush.verticalGradient(
-            listOf(
-                MewVioletPrimary.copy(alpha = if (darkTheme) 0.18f else 0.10f),
-                bg
-            )
-        )
-    }
-}
 
 @Composable
 fun MemberAvatar(
@@ -135,16 +121,17 @@ fun MemberAvatar(
     onlineDot: Boolean = false
 ) {
     val bmp: Bitmap? = remember(avatarBase64) { MediaUtils.decodeBase64Bitmap(avatarBase64) }
-    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "M"
+    val extras = LocalMewThemeExtras.current
+    val defaultCircleColor = if (extras.style.isDark) Color(0xFF53636C) else Color(0xFFBCC7CE)
+    val defaultIconTint = if (extras.style.isDark) Color(0xFFCFD8DC) else Color(0xFFFFFFFF)
+
     Box(modifier = Modifier.size(sizeDp.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(MewVioletBright, MewBubbleGradientEnd))
-                )
-                .border(1.5.dp, MewLavenderLight.copy(alpha = 0.55f), CircleShape),
+                .background(defaultCircleColor)
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (bmp != null) {
@@ -155,11 +142,13 @@ fun MemberAvatar(
                     contentScale = ContentScale.Crop
                 )
             } else {
-                Text(
-                    text = initial,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = (sizeDp * 0.42f).sp
+                Icon(
+                    imageVector = Icons.Default.Person,
+                    contentDescription = "$name default profile photo",
+                    tint = defaultIconTint,
+                    modifier = Modifier
+                        .size((sizeDp * 0.66f).dp)
+                        .offset(y = (sizeDp * 0.06f).dp)
                 )
             }
         }
@@ -176,6 +165,239 @@ fun MemberAvatar(
     }
 }
 
+@Composable
+fun TypingIndicatorBubble(
+    partnerName: String,
+    partnerAvatarBase64: String
+) {
+    val extras = LocalMewThemeExtras.current
+    val transition = rememberInfiniteTransition(label = "typing_dots")
+    val dot1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot1"
+    )
+    val dot2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, delayMillis = 140, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot2"
+    )
+    val dot3 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, delayMillis = 280, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot3"
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("partner_typing_bubble"),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        MemberAvatar(
+            name = partnerName,
+            avatarBase64 = partnerAvatarBase64,
+            sizeDp = 28,
+            onlineDot = false
+        )
+        Surface(
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp),
+            color = extras.bubbleTheirsBg,
+            modifier = Modifier.border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(dot1, dot2, dot3).forEach { yOffset ->
+                    Box(
+                        modifier = Modifier
+                            .offset(y = yOffset.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VoiceRecordingBar(
+    elapsedMs: Long,
+    isPaused: Boolean,
+    amplitudes: List<Float>,
+    onDiscard: () -> Unit,
+    onTogglePause: () -> Unit,
+    onSend: () -> Unit
+) {
+    val barColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val activeRed = MewUrgentRed
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+            .testTag("voice_recording_bar"),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 6.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top row: elapsed timer + live animated waveform
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (isPaused) MewQuestionAmber else activeRed)
+                    )
+                    Text(
+                        text = formatRecordingTimer(elapsedMs),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Live waveform bars
+                val bars = remember(amplitudes) {
+                    if (amplitudes.isEmpty()) List(20) { 0.16f } else amplitudes.takeLast(24)
+                }
+                Canvas(
+                    modifier = Modifier
+                        .width(140.dp)
+                        .height(28.dp)
+                ) {
+                    val count = bars.size.coerceAtLeast(1)
+                    val step = size.width / count
+                    val barW = (step * 0.55f).coerceAtLeast(3f)
+                    bars.forEachIndexed { idx, amp ->
+                        val h = (size.height * amp.coerceIn(0.15f, 1f)).coerceAtLeast(4f)
+                        val x = idx * step + (step - barW) / 2f
+                        val y = (size.height - h) / 2f
+                        drawRoundRect(
+                            color = if (isPaused) barColor.copy(alpha = 0.45f) else barColor,
+                            topLeft = Offset(x, y),
+                            size = Size(barW, h),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                }
+            }
+
+            // Bottom row: Trash (Discard) | Pause/Resume Pill | Green Send
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(activeRed.copy(alpha = 0.14f))
+                        .clickable(onClick = onDiscard)
+                        .testTag("voice_record_discard_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Discard voice recording",
+                        tint = activeRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePause)
+                        .testTag("voice_record_pause_resume_button")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Default.Mic else Icons.Default.Pause,
+                            contentDescription = if (isPaused) "Resume recording" else "Pause recording",
+                            tint = if (isPaused) activeRed else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPaused) "Resume" else "Pause",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MewOnlineGreen)
+                        .clickable(onClick = onSend)
+                        .testTag("voice_record_send_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send voice message",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AwaySummaryCard(
@@ -183,16 +405,13 @@ fun AwaySummaryCard(
     onSummarizeNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val accent = MaterialTheme.colorScheme.primary
     AnimatedVisibility(visible = state.visible) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 6.dp)
-                .border(
-                    1.dp,
-                    MewVioletBright.copy(alpha = 0.45f),
-                    RoundedCornerShape(20.dp)
-                ),
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             tonalElevation = 4.dp
@@ -213,7 +432,7 @@ fun AwaySummaryCard(
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = MewVioletBright,
+                            tint = accent,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -235,24 +454,9 @@ fun AwaySummaryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (state.urgentCount > 0) {
-                        StatusChip(
-                            text = "${state.urgentCount} Urgent",
-                            color = MewUrgentRed
-                        )
-                    }
-                    if (state.questionCount > 0) {
-                        StatusChip(
-                            text = "${state.questionCount} Questions",
-                            color = MewQuestionAmber
-                        )
-                    }
-                    if (state.autoRepliedCount > 0) {
-                        StatusChip(
-                            text = "${state.autoRepliedCount} Auto-replied",
-                            color = MewVioletBright
-                        )
-                    }
+                    if (state.urgentCount > 0) StatusChip("${state.urgentCount} Urgent", MewUrgentRed)
+                    if (state.questionCount > 0) StatusChip("${state.questionCount} Questions", MewQuestionAmber)
+                    if (state.autoRepliedCount > 0) StatusChip("${state.autoRepliedCount} Auto-replied", accent)
                 }
 
                 if (state.summaryText.isNotBlank()) {
@@ -306,12 +510,13 @@ fun PinnedMessageBar(
     onJump: () -> Unit,
     onUnpin: () -> Unit
 ) {
+    val accent = MaterialTheme.colorScheme.primary
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onJump)
             .testTag("pinned_message_bar"),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
         tonalElevation = 2.dp
     ) {
         Row(
@@ -324,14 +529,14 @@ fun PinnedMessageBar(
             Icon(
                 imageVector = Icons.Default.PushPin,
                 contentDescription = "Pinned message",
-                tint = MewVioletBright,
+                tint = accent,
                 modifier = Modifier.size(18.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Pinned message",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MewVioletBright
+                    color = accent
                 )
                 Text(
                     text = message.previewText(),
@@ -362,18 +567,26 @@ fun MessageBubbleRow(
     repliedMessage: ChatMessage?,
     aiOutput: String?,
     isAiBusy: Boolean,
+    activeAudioId: String?,
     isPlayingAudio: Boolean,
+    audioProgress: Float,
+    audioPositionMs: Long,
+    audioSpeed: Float,
     isHighlighted: Boolean,
     onLongPress: () -> Unit,
     onSwipeReply: () -> Unit,
     onJumpToReply: (String) -> Unit,
     onToggleReaction: (String) -> Unit,
-    onImageClick: (String) -> Unit,
+    onImageClick: (base64: String, caption: String) -> Unit,
     onPlayAudio: () -> Unit,
+    onSeekAudio: (Float) -> Unit,
+    onCycleAudioSpeed: () -> Unit,
     onTranscribeAudio: () -> Unit
 ) {
+    val extras = LocalMewThemeExtras.current
+    val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
+    val offsetX = remember(message.id) { Animatable(0f) }
     val triggerPx = with(LocalDensity.current) { 52.dp.toPx() }
 
     val imageBitmap = remember(message.mediaPayload, message.type) {
@@ -394,307 +607,452 @@ fun MessageBubbleRow(
         bottomEnd = if (isMine) 6.dp else 20.dp
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
-            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-            .then(
-                if (!message.deleted) {
-                    Modifier.pointerInput(message.id) {
-                        var triggered = false
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                scope.launch {
-                                    offsetX.animateTo(0f, animationSpec = spring())
-                                }
-                                triggered = false
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    offsetX.animateTo(0f, animationSpec = spring())
-                                }
-                                triggered = false
-                            },
-                            onHorizontalDrag = { _, dragAmount ->
-                                val next = (offsetX.value + dragAmount).coerceIn(0f, triggerPx * 1.4f)
-                                scope.launch { offsetX.snapTo(next) }
-                                if (!triggered && next >= triggerPx) {
-                                    triggered = true
-                                    onSwipeReply()
-                                }
-                            }
-                        )
-                    }
-                } else Modifier
-            ),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
-        val highlightBorder = if (isHighlighted) {
-            Modifier.border(2.dp, MewQuestionAmber, bubbleShape)
-        } else Modifier
+        // Subtle reply icon behind swipe
+        val swipeFraction = (abs(offsetX.value) / triggerPx).coerceIn(0f, 1f)
+        if (swipeFraction > 0.15f) {
+            Box(
+                modifier = Modifier
+                    .align(if (isMine) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 8.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.18f * swipeFraction)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = null,
+                    tint = accent.copy(alpha = swipeFraction),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
 
-        Box(
+        Column(
             modifier = Modifier
-                .widthIn(max = 310.dp)
-                .clip(bubbleShape)
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .then(
-                    if (message.deleted) {
-                        Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), bubbleShape)
-                    } else if (isMine) {
-                        Modifier.background(
-                            Brush.linearGradient(listOf(MewBubbleGradientStart, MewBubbleGradientEnd))
-                        )
-                    } else {
-                        Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f))
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), bubbleShape)
-                    }
-                )
-                .then(highlightBorder)
-                .combinedClickable(
-                    onClick = {
-                        if (message.resolvedType() == MessageType.IMAGE && !message.deleted && message.mediaPayload.isNotBlank()) {
-                            onImageClick(message.mediaPayload)
-                        }
-                    },
-                    onLongClick = { if (!message.deleted) onLongPress() }
-                )
-                .padding(horizontal = 13.dp, vertical = 9.dp)
-                .testTag("message_bubble_${message.id}")
-        ) {
-            if (message.deleted) {
-                Text(
-                    text = "This message was deleted",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val primaryTextColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
-                val mutedTextColor = if (isMine) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
-
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (message.autoReply || isUrgent || isQuestion) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (message.autoReply) {
-                                TagBadge("MewChat AI · Auto-reply", if (isMine) Color.White else MewVioletBright)
-                            }
-                            if (isUrgent) {
-                                TagBadge("Urgent", MewUrgentRed)
-                            }
-                            if (isQuestion) {
-                                TagBadge("Question", MewQuestionAmber)
-                            }
-                        }
-                    }
-
-                    if (repliedMessage != null) {
-                        val replyAuthor = if (repliedMessage.senderId == currentUid) myName else partnerName
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = if (isMine) 0.22f else 0.10f))
-                                .clickable { onJumpToReply(repliedMessage.id) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = replyAuthor,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isMine) MewLavenderLight else MewVioletBright
-                                )
-                                Text(
-                                    text = repliedMessage.previewText(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = mutedTextColor,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    when (message.resolvedType()) {
-                        MessageType.IMAGE -> {
-                            if (imageBitmap != null) {
-                                Image(
-                                    bitmap = imageBitmap.asImageBitmap(),
-                                    contentDescription = "Shared photo",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(210.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Text("Photo unavailable", color = primaryTextColor)
-                            }
-                        }
-
-                        MessageType.AUDIO -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = onPlayAudio,
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = if (isMine) 0.22f else 0.14f))
-                                            .testTag("play_audio_${message.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPlayingAudio) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (isPlayingAudio) "Pause voice message" else "Play voice message",
-                                            tint = primaryTextColor
-                                        )
+                    if (!message.deleted) {
+                        Modifier.pointerInput(message.id, isMine) {
+                            var triggered = false
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    scope.launch {
+                                        offsetX.animateTo(0f, animationSpec = spring())
                                     }
-                                    Icon(
-                                        imageVector = Icons.Default.GraphicEq,
-                                        contentDescription = null,
-                                        tint = mutedTextColor,
-                                        modifier = Modifier.size(22.dp)
+                                    triggered = false
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        offsetX.animateTo(0f, animationSpec = spring())
+                                    }
+                                    triggered = false
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    val next = if (isMine) {
+                                        // My messages: swipe right-to-left ONLY
+                                        (offsetX.value + dragAmount).coerceIn(-triggerPx * 1.4f, 0f)
+                                    } else {
+                                        // Friend's messages: swipe left-to-right ONLY
+                                        (offsetX.value + dragAmount).coerceIn(0f, triggerPx * 1.4f)
+                                    }
+                                    scope.launch { offsetX.snapTo(next) }
+                                    val reached = if (isMine) next <= -triggerPx else next >= triggerPx
+                                    if (!triggered && reached) {
+                                        triggered = true
+                                        onSwipeReply()
+                                    }
+                                }
+                            )
+                        }
+                    } else Modifier
+                ),
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        ) {
+            val highlightBorder = if (isHighlighted) {
+                Modifier.border(2.dp, MewQuestionAmber, bubbleShape)
+            } else Modifier
+
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 310.dp)
+                    .clip(bubbleShape)
+                    .then(
+                        if (message.deleted) {
+                            Modifier
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), bubbleShape)
+                        } else if (isMine) {
+                            Modifier.background(
+                                Brush.linearGradient(listOf(extras.bubbleMineStart, extras.bubbleMineEnd))
+                            )
+                        } else {
+                            Modifier
+                                .background(extras.bubbleTheirsBg)
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), bubbleShape)
+                        }
+                    )
+                    .then(highlightBorder)
+                    .combinedClickable(
+                        onClick = {
+                            if (message.resolvedType() == MessageType.IMAGE && !message.deleted && message.mediaPayload.isNotBlank()) {
+                                onImageClick(message.mediaPayload, message.text)
+                            }
+                        },
+                        onLongClick = { if (!message.deleted) onLongPress() }
+                    )
+                    .padding(horizontal = 13.dp, vertical = 9.dp)
+                    .testTag("message_bubble_${message.id}")
+            ) {
+                if (message.deleted) {
+                    Text(
+                        text = "This message was deleted",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val primaryTextColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
+                    val mutedTextColor = if (isMine) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (message.autoReply || isUrgent || isQuestion) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (message.autoReply) {
+                                    TagBadge("MewChat AI · Auto-reply", if (isMine) Color.White else accent)
+                                }
+                                if (isUrgent) {
+                                    TagBadge("Urgent", MewUrgentRed)
+                                }
+                                if (isQuestion) {
+                                    TagBadge("Question", MewQuestionAmber)
+                                }
+                            }
+                        }
+
+                        if (repliedMessage != null) {
+                            val replyAuthor = if (repliedMessage.senderId == currentUid) myName else partnerName
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = if (isMine) 0.22f else 0.08f))
+                                    .clickable { onJumpToReply(repliedMessage.id) }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Column {
+                                    Text(
+                                        text = replyAuthor,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMine) Color.White.copy(alpha = 0.92f) else accent
                                     )
                                     Text(
-                                        text = formatDurationMs(message.mediaDurationMs),
-                                        color = primaryTextColor,
-                                        style = MaterialTheme.typography.labelLarge
+                                        text = repliedMessage.previewText(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = mutedTextColor,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                                if (aiOutput.isNullOrBlank()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(enabled = !isAiBusy, onClick = onTranscribeAudio)
-                                            .padding(vertical = 2.dp, horizontal = 4.dp)
-                                            .testTag("transcribe_audio_${message.id}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        if (isAiBusy) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(13.dp),
-                                                strokeWidth = 2.dp,
-                                                color = primaryTextColor
-                                            )
-                                        } else {
-                                            Icon(
-                                                Icons.Default.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = if (isMine) MewLavenderLight else MewVioletBright,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = "Show as text",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isMine) MewLavenderLight else MewVioletBright
-                                        )
-                                    }
                                 }
                             }
                         }
 
-                        MessageType.TEXT -> {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = primaryTextColor
-                            )
-                        }
-                    }
+                        when (message.resolvedType()) {
+                            MessageType.IMAGE -> {
+                                if (imageBitmap != null) {
+                                    Image(
+                                        bitmap = imageBitmap.asImageBitmap(),
+                                        contentDescription = "Shared photo",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(215.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    Text("Photo unavailable", color = primaryTextColor)
+                                }
+                                if (message.text.isNotBlank()) {
+                                    Text(
+                                        text = message.text,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = primaryTextColor
+                                    )
+                                }
+                            }
 
-                    if (!aiOutput.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = if (isMine) 0.24f else 0.08f))
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                            MessageType.AUDIO -> {
+                                val isThisActive = activeAudioId == message.id
+                                val isThisPlaying = isPlayingAudio && isThisActive
+                                val effectiveProgress = if (isThisActive) audioProgress else 0f
+                                val displayDurationMs = if (isThisActive && audioPositionMs > 0L) {
+                                    audioPositionMs
+                                } else {
+                                    message.mediaDurationMs
+                                }
+
+                                val waveformHeights = remember(message.id) {
+                                    val seed = message.id.hashCode()
+                                    List(28) { idx ->
+                                        val v = ((seed * (idx + 7)) xor (idx * 31)) and 0xFF
+                                        0.25f + (v / 255f) * 0.72f
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isMine) Color.White.copy(alpha = 0.22f)
+                                                    else accent.copy(alpha = 0.16f)
+                                                )
+                                                .clickable(onClick = onPlayAudio)
+                                                .testTag("play_audio_${message.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isThisPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (isThisPlaying) "Pause voice message" else "Play voice message",
+                                                tint = if (isMine) Color.White else accent,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            // WhatsApp-style interactive waveform progress scrubber
+                                            val activeColor = if (isMine) Color.White else accent
+                                            val inactiveColor = if (isMine) Color.White.copy(alpha = 0.36f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+
+                                            Canvas(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(26.dp)
+                                                    .then(
+                                                        if (isThisActive) {
+                                                            Modifier.pointerInput(message.id) {
+                                                                detectTapGestures { offset ->
+                                                                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                    onSeekAudio(frac)
+                                                                }
+                                                            }
+                                                        } else Modifier
+                                                    )
+                                            ) {
+                                                val count = waveformHeights.size
+                                                val step = size.width / count
+                                                val barW = (step * 0.56f).coerceAtLeast(3f)
+                                                waveformHeights.forEachIndexed { idx, hFrac ->
+                                                    val barCenterFrac = (idx + 0.5f) / count.toFloat()
+                                                    val filled = barCenterFrac <= effectiveProgress
+                                                    val barH = size.height * hFrac
+                                                    val x = idx * step + (step - barW) / 2f
+                                                    val y = (size.height - barH) / 2f
+                                                    drawRoundRect(
+                                                        color = if (filled) activeColor else inactiveColor,
+                                                        topLeft = Offset(x, y),
+                                                        size = Size(barW, barH),
+                                                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                                                    )
+                                                }
+                                                val thumbX = (size.width * effectiveProgress).coerceIn(5f, size.width - 5f)
+                                                drawCircle(
+                                                    color = activeColor,
+                                                    radius = if (isThisActive) 6f else 4.5f,
+                                                    center = Offset(thumbX, size.height / 2f)
+                                                )
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = formatDurationMs(displayDurationMs),
+                                                    color = mutedTextColor,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFeatureSettings = "tnum"
+                                                    )
+                                                )
+                                                if (isThisActive) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = if (isMine) Color.White.copy(alpha = 0.22f) else accent.copy(alpha = 0.14f),
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .clickable(onClick = onCycleAudioSpeed)
+                                                            .testTag("speed_audio_${message.id}")
+                                                    ) {
+                                                        val speedLabel = when (audioSpeed) {
+                                                            1.5f -> "1.5x"
+                                                            2f -> "2x"
+                                                            else -> "1x"
+                                                        }
+                                                        Text(
+                                                            text = speedLabel,
+                                                            color = primaryTextColor,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Mic,
+                                                        contentDescription = null,
+                                                        tint = mutedTextColor,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (aiOutput.isNullOrBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isAiBusy, onClick = onTranscribeAudio)
+                                                .padding(vertical = 2.dp, horizontal = 4.dp)
+                                                .testTag("transcribe_audio_${message.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (isAiBusy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = primaryTextColor
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = if (isMine) Color.White.copy(alpha = 0.9f) else accent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "Show as text",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isMine) Color.White.copy(alpha = 0.9f) else accent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            MessageType.TEXT -> {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = primaryTextColor
+                                )
+                            }
+                        }
+
+                        if (!aiOutput.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = if (isMine) 0.24f else 0.08f))
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "MewChat AI: $aiOutput",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = primaryTextColor
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.align(Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (currentUid in message.starredBy) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Starred",
+                                    tint = MewQuestionAmber,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            if (message.edited) {
+                                Text(
+                                    text = "edited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mutedTextColor
+                                )
+                            }
                             Text(
-                                text = "MewChat AI: $aiOutput",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = primaryTextColor
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.align(Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (currentUid in message.starredBy) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = "Starred",
-                                tint = MewQuestionAmber,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                        if (message.edited) {
-                            Text(
-                                text = "edited",
+                                text = formatMessageTime(message.clientTimeMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = mutedTextColor
                             )
-                        }
-                        Text(
-                            text = formatMessageTime(message.clientTimeMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = mutedTextColor
-                        )
-                        if (isMine) {
-                            val isRead = partnerMember != null &&
-                                partnerMember.sendReadReceipts &&
-                                partnerMember.readMs >= message.clientTimeMs
-                            val isDelivered = partnerMember != null && partnerMember.deliveredMs >= message.clientTimeMs
-                            val icon = if (isRead || isDelivered) Icons.Default.DoneAll else Icons.Default.Done
-                            val tint = if (isRead) Color(0xFF7DD3FC) else mutedTextColor
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = if (isRead) "Read" else if (isDelivered) "Delivered" else "Sent",
-                                tint = tint,
-                                modifier = Modifier.size(14.dp)
-                            )
+                            if (isMine) {
+                                val isRead = partnerMember != null &&
+                                    partnerMember.sendReadReceipts &&
+                                    partnerMember.readMs >= message.clientTimeMs
+                                val isDelivered = partnerMember != null && partnerMember.deliveredMs >= message.clientTimeMs
+                                val icon = if (isRead || isDelivered) Icons.Default.DoneAll else Icons.Default.Done
+                                val tint = if (isRead) MewReadTickBlue else mutedTextColor
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = if (isRead) "Read" else if (isDelivered) "Delivered" else "Sent",
+                                    tint = tint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if (!message.deleted && message.reactions.isNotEmpty()) {
-            val grouped = message.reactions.values.groupingBy { it }.eachCount()
-            FlowRow(
-                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                grouped.forEach { (emoji, count) ->
-                    val isMineReaction = message.reactions[currentUid] == emoji
-                    Surface(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onToggleReaction(emoji) }
-                            .border(
-                                1.dp,
-                                if (isMineReaction) MewVioletBright else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                CircleShape
-                            ),
-                        shape = CircleShape,
-                        color = if (isMineReaction) MewVioletBright.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surface
-                    ) {
-                        Text(
-                            text = if (count > 1) "$emoji $count" else emoji,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+            if (!message.deleted && message.reactions.isNotEmpty()) {
+                val grouped = message.reactions.values.groupingBy { it }.eachCount()
+                FlowRow(
+                    modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    grouped.forEach { (emoji, count) ->
+                        val isMineReaction = message.reactions[currentUid] == emoji
+                        Surface(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onToggleReaction(emoji) }
+                                .border(
+                                    1.dp,
+                                    if (isMineReaction) accent else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    CircleShape
+                                ),
+                            shape = CircleShape,
+                            color = if (isMineReaction) accent.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surface
+                        ) {
+                            Text(
+                                text = if (count > 1) "$emoji $count" else emoji,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -729,7 +1087,7 @@ fun DateDividerChip(epochMs: Long) {
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
             tonalElevation = 2.dp
         ) {
             Text(
@@ -745,10 +1103,22 @@ fun DateDividerChip(epochMs: Long) {
 @Composable
 fun FullScreenPhotoDialog(
     base64: String,
+    caption: String = "",
     onDismiss: () -> Unit,
-    onSave: () -> Unit
+    onSaveWithFeedback: suspend () -> String
 ) {
     val bmp = remember(base64) { MediaUtils.decodeBase64Bitmap(base64) }
+    val scope = rememberCoroutineScope()
+    var popupNotice by remember(base64) { mutableStateOf<String?>(null) }
+    var isSaving by remember(base64) { mutableStateOf(false) }
+
+    LaunchedEffect(popupNotice) {
+        if (popupNotice != null) {
+            delay(2300L)
+            popupNotice = null
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -756,8 +1126,9 @@ fun FullScreenPhotoDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.95f))
+                .background(Color.Black.copy(alpha = 0.96f))
                 .systemBarsPadding()
+                .navigationBarsPadding()
         ) {
             if (bmp != null) {
                 Image(
@@ -765,19 +1136,31 @@ fun FullScreenPhotoDialog(
                     contentDescription = "Full screen shared photo",
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(16.dp),
+                        .padding(horizontal = 12.dp, vertical = 64.dp),
                     contentScale = ContentScale.Fit
                 )
             }
+
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp),
+                    .padding(12.dp)
+                    .zIndex(2f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = onSave,
-                    colors = ButtonDefaults.buttonColors(containerColor = MewVioletBright),
+                    onClick = {
+                        if (!isSaving) {
+                            isSaving = true
+                            scope.launch {
+                                val msg = onSaveWithFeedback()
+                                popupNotice = msg
+                                isSaving = false
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier.testTag("photo_save_button")
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -792,6 +1175,61 @@ fun FullScreenPhotoDialog(
                         .testTag("photo_close_button")
                 ) {
                     Icon(Icons.Default.Close, contentDescription = "Close preview", tint = Color.White)
+                }
+            }
+
+            if (caption.isNotBlank()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    Text(
+                        text = caption,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            // Floating popup notice directly over the fullscreen image
+            AnimatedVisibility(
+                visible = popupNotice != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(5f)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1E293B).copy(alpha = 0.94f),
+                    tonalElevation = 8.dp,
+                    modifier = Modifier
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                        .testTag("photo_save_popup_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MewOnlineGreen,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = popupNotice.orEmpty(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -828,12 +1266,24 @@ fun formatDurationMs(ms: Long): String {
     return "%d:%02d".format(min, sec)
 }
 
-fun formatLastSeen(lastSeenMs: Long): String {
+fun formatRecordingTimer(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%d:%02d".format(min, sec)
+}
+
+fun formatLastSeen(lastSeenMs: Long, nowMs: Long = System.currentTimeMillis()): String {
     if (lastSeenMs <= 0L) return "Offline"
-    val diffMin = ((System.currentTimeMillis() - lastSeenMs) / 60_000L).coerceAtLeast(0L)
+    val diffMs = (nowMs - lastSeenMs).coerceAtLeast(0L)
+    val diffSec = diffMs / 1000L
+    val diffMin = diffMs / 60_000L
+    val diffHr = diffMin / 60L
     return when {
-        diffMin < 1L -> "Just now"
+        diffSec < 45L -> "Last seen just now"
+        diffMin < 1L -> "Last seen ${diffSec}s ago"
         diffMin < 60L -> "Last seen ${diffMin}m ago"
-        else -> "Last seen ${SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(lastSeenMs))}"
+        diffHr < 24L -> "Last seen ${diffHr}h ago"
+        else -> "Last seen ${SimpleDateFormat("dd MMM, h:mm a", Locale.getDefault()).format(Date(lastSeenMs))}"
     }
 }

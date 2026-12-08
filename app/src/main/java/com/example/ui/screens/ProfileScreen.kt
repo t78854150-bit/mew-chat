@@ -60,7 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.UiState
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.MemberAvatar
-import com.example.ui.theme.MewVioletBright
+import com.example.ui.media.ProfileAvatarCropDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +68,6 @@ fun ProfileScreen(
     viewModel: ChatViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
     val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
@@ -80,18 +79,18 @@ fun ProfileScreen(
     var phoneLabel by remember(myMember?.phoneLabel) {
         mutableStateOf(myMember?.phoneLabel.orEmpty())
     }
-    var pendingAvatarUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pendingAvatarUri = uri
-            viewModel.saveProfile(displayName, phoneLabel, uri)
+            pendingCropUri = uri
         }
     }
 
     val isBlockedByMe = room != null && viewModel.currentUserId in room.blockedBy
+    val accent = MaterialTheme.colorScheme.primary
 
     Scaffold(
         topBar = {
@@ -157,7 +156,7 @@ fun ProfileScreen(
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Change Photo")
+                            Text("Change & Crop Photo")
                         }
 
                         OutlinedTextField(
@@ -189,14 +188,13 @@ fun ProfileScreen(
                                 .height(48.dp)
                                 .testTag("profile_save_button"),
                             shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MewVioletBright)
+                            colors = ButtonDefaults.buttonColors(containerColor = accent)
                         ) {
                             Text("Save Profile", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
 
-                // Private Room Info
                 // Verified Phone Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -213,7 +211,7 @@ fun ProfileScreen(
                         Text(
                             text = myMember?.phoneLabel?.ifBlank { "Verified Phone" } ?: "Verified Phone",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MewVioletBright,
+                            color = accent,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
@@ -276,7 +274,7 @@ fun ProfileScreen(
                                     .testTag("profile_block_button"),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = if (isBlockedByMe) {
-                                    ButtonDefaults.outlinedButtonColors(contentColor = MewVioletBright)
+                                    ButtonDefaults.outlinedButtonColors(contentColor = accent)
                                 } else {
                                     ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                                 }
@@ -290,5 +288,16 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+
+    pendingCropUri?.let { uri ->
+        ProfileAvatarCropDialog(
+            sourceUri = uri,
+            onDismiss = { pendingCropUri = null },
+            onCropped = { croppedBmp ->
+                pendingCropUri = null
+                viewModel.saveProfileBitmap(displayName, phoneLabel, croppedBmp)
+            }
+        )
     }
 }

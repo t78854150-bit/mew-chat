@@ -64,8 +64,6 @@ import com.example.data.ALLOWED_E164_PHONES
 import com.example.data.normalizeBanglaPhoneToE164
 import com.example.data.signInWithPhoneAndPassword
 import com.example.data.signUpWithPhoneAndPassword
-import com.example.ui.theme.MewVioletBright
-import com.example.ui.theme.MewVioletPrimary
 
 @Composable
 fun AuthScreen(
@@ -149,7 +147,7 @@ fun AuthScreen(
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        MewVioletPrimary.copy(alpha = 0.28f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
                         MaterialTheme.colorScheme.background
                     )
                 )
@@ -320,7 +318,7 @@ fun AuthScreen(
                         .testTag("auth_submit_button"),
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MewVioletBright,
+                        containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = Color.White
                     )
                 ) {

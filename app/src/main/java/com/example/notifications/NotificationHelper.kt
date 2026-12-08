@@ -180,7 +180,7 @@ object NotificationHelper {
         } else {
             messages.takeLast(5).forEach { msg ->
                 val body = when (msg.resolvedType()) {
-                    MessageType.IMAGE -> "Photo"
+                    MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text}" else "Photo"
                     MessageType.AUDIO -> "Voice message"
                     MessageType.TEXT -> {
                         val prefix = if (URGENT_REGEX.containsMatchIn(msg.text)) "Urgent: " else ""

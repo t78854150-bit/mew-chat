@@ -5,10 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AppThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -18,8 +19,7 @@ import java.util.UUID
 private val Context.mewPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "mew_chat_prefs")
 
 data class LocalSettings(
-    val darkTheme: Boolean = true,
-    val wallpaperIndex: Int = 0,
+    val appTheme: AppThemeStyle = AppThemeStyle.LIGHT,
     val notificationsEnabled: Boolean = true,
     val instantNotifications: Boolean = true,
     val discreetNotifications: Boolean = false,
@@ -27,15 +27,15 @@ data class LocalSettings(
     val biometricLockEnabled: Boolean = false,
     val lastActiveEpochMs: Long = 0L,
     val cachedRoomId: String = "",
-    val lastNotifiedClientMs: Long = 0L
+    val lastNotifiedClientMs: Long = 0L,
+    val savedPhotoKeys: Set<String> = emptySet()
 )
 
 class LocalPreferencesRepository(private val context: Context) {
     private val dataStore = context.applicationContext.mewPrefsDataStore
 
     private object Keys {
-        val DARK_THEME = booleanPreferencesKey("dark_theme")
-        val WALLPAPER_INDEX = intPreferencesKey("wallpaper_index")
+        val APP_THEME = stringPreferencesKey("app_theme")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val INSTANT_NOTIFICATIONS = booleanPreferencesKey("instant_notifications")
         val DISCREET_NOTIFICATIONS = booleanPreferencesKey("discreet_notifications")
@@ -45,13 +45,13 @@ class LocalPreferencesRepository(private val context: Context) {
         val LAST_ACTIVE_MS = longPreferencesKey("last_active_ms")
         val CACHED_ROOM_ID = stringPreferencesKey("cached_room_id")
         val LAST_NOTIFIED_CLIENT_MS = longPreferencesKey("last_notified_client_ms")
+        val SAVED_PHOTO_KEYS = stringSetPreferencesKey("saved_photo_keys")
     }
 
     val settingsFlow: Flow<LocalSettings> = dataStore.data.map { prefs ->
         val pinHash = prefs[Keys.PIN_HASH].orEmpty()
         LocalSettings(
-            darkTheme = prefs[Keys.DARK_THEME] ?: true,
-            wallpaperIndex = prefs[Keys.WALLPAPER_INDEX] ?: 0,
+            appTheme = AppThemeStyle.fromKey(prefs[Keys.APP_THEME]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             instantNotifications = prefs[Keys.INSTANT_NOTIFICATIONS] ?: true,
             discreetNotifications = prefs[Keys.DISCREET_NOTIFICATIONS] ?: false,
@@ -59,18 +59,15 @@ class LocalPreferencesRepository(private val context: Context) {
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             lastActiveEpochMs = prefs[Keys.LAST_ACTIVE_MS] ?: 0L,
             cachedRoomId = prefs[Keys.CACHED_ROOM_ID].orEmpty(),
-            lastNotifiedClientMs = prefs[Keys.LAST_NOTIFIED_CLIENT_MS] ?: 0L
+            lastNotifiedClientMs = prefs[Keys.LAST_NOTIFIED_CLIENT_MS] ?: 0L,
+            savedPhotoKeys = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet()
         )
     }
 
     suspend fun getSnapshot(): LocalSettings = settingsFlow.first()
 
-    suspend fun setDarkTheme(enabled: Boolean) {
-        dataStore.edit { it[Keys.DARK_THEME] = enabled }
-    }
-
-    suspend fun setWallpaperIndex(index: Int) {
-        dataStore.edit { it[Keys.WALLPAPER_INDEX] = index.coerceIn(0, 4) }
+    suspend fun setAppTheme(theme: AppThemeStyle) {
+        dataStore.edit { it[Keys.APP_THEME] = theme.key }
     }
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
@@ -128,6 +125,15 @@ class LocalPreferencesRepository(private val context: Context) {
             if (clientMs > prev) {
                 prefs[Keys.LAST_NOTIFIED_CLIENT_MS] = clientMs
             }
+        }
+    }
+
+    fun photoKeyFor(base64: String): String = sha256(base64.take(2048) + ":" + base64.length).take(24)
+
+    suspend fun markPhotoSaved(photoKey: String) {
+        dataStore.edit { prefs ->
+            val existing = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet()
+            prefs[Keys.SAVED_PHOTO_KEYS] = (existing + photoKey).take(500).toSet()
         }
     }
 

@@ -60,7 +60,7 @@ fun GalleryScreen(
         }
     }
 
-    var selectedBase64 by remember { mutableStateOf<String?>(null) }
+    var selectedPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Scaffold(
         topBar = {
@@ -110,7 +110,7 @@ fun GalleryScreen(
                                 modifier = Modifier
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .clickable { selectedBase64 = msg.mediaPayload }
+                                    .clickable { selectedPhoto = msg.mediaPayload to msg.text }
                                     .testTag("gallery_photo_${msg.id}"),
                                 contentScale = ContentScale.Crop
                             )
@@ -121,11 +121,12 @@ fun GalleryScreen(
         }
     }
 
-    selectedBase64?.let { b64 ->
+    selectedPhoto?.let { (b64, caption) ->
         FullScreenPhotoDialog(
             base64 = b64,
-            onDismiss = { selectedBase64 = null },
-            onSave = { viewModel.savePhotoToGallery(b64) }
+            caption = caption,
+            onDismiss = { selectedPhoto = null },
+            onSaveWithFeedback = { viewModel.savePhotoOnceWithFeedback(b64) }
         )
     }
 }

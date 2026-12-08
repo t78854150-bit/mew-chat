@@ -52,7 +52,6 @@ import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.formatDayLabel
 import com.example.ui.chat.formatMessageTime
 import com.example.ui.theme.MewQuestionAmber
-import com.example.ui.theme.MewVioletBright
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -185,7 +184,7 @@ fun SearchScreen(
                                         Text(
                                             text = who,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = MewVioletBright
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
                                             text = "${formatDayLabel(msg.clientTimeMs)} • ${formatMessageTime(msg.clientTimeMs)}",

@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.firebase.configureAppCheck
 import com.example.notifications.NotificationHelper
 import com.example.ui.navigation.MewChatApp
+import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.MewChatTheme
 
 private const val CRASH_PREFS = "mew_crash_diag"
@@ -80,7 +81,7 @@ class MainActivity : FragmentActivity() {
             var crashReport by remember { mutableStateOf(previousCrash) }
 
             if (!crashReport.isNullOrBlank()) {
-                MewChatTheme(darkTheme = true) {
+                MewChatTheme(appTheme = AppThemeStyle.DARK) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()

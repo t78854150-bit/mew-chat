@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Button
@@ -53,14 +56,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +90,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DEFAULT_AUTO_REPLY_TEXT
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.lock.LockMode
-import com.example.ui.theme.MewVioletBright
+import com.example.ui.theme.AppThemeStyle
+import com.example.ui.theme.LocalMewThemeExtras
 
 private val AUTO_REPLY_PRESETS = listOf(
     "Busy right now, I'll reply soon" to "I'm busy right now, I'll get back to you soon.",
@@ -92,15 +100,7 @@ private val AUTO_REPLY_PRESETS = listOf(
     "Call me if it's urgent" to "Can't check messages right now, call me if it's urgent."
 )
 
-private val WALLPAPER_SWATCHES = listOf(
-    listOf(Color(0xFF7C3AED), Color(0xFF100E18)),
-    listOf(Color(0xFF6D28D9), Color(0xFF28194A)),
-    listOf(Color(0xFF3B82F6), Color(0xFF1A2547)),
-    listOf(Color(0xFFDB2777), Color(0xFF311635)),
-    listOf(Color(0xFF14B8A6), Color(0xFF13262B))
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: ChatViewModel,
@@ -113,6 +113,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val settings by viewModel.localSettings.collectAsStateWithLifecycle()
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearToast()
+    }
 
     var autoReplyEnabled by remember(myMember?.autoReplyEnabled) {
         mutableStateOf(myMember?.autoReplyEnabled ?: false)
@@ -166,6 +174,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
@@ -218,7 +227,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Notifications, contentDescription = null, tint = MewVioletBright)
+                        Icon(Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("Notifications & Privacy", style = MaterialTheme.typography.titleMedium)
                     }
                     ToggleRow(
@@ -322,7 +331,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = MewVioletBright)
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("App Lock", style = MaterialTheme.typography.titleMedium)
                     }
                     ToggleRow(
@@ -358,7 +367,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MewVioletBright)
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("Offline Auto-Reply (MewChat AI)", style = MaterialTheme.typography.titleMedium)
                     }
                     ToggleRow(
@@ -368,7 +377,12 @@ fun SettingsScreen(
                         tag = "settings_autoreply_switch",
                         onCheckedChange = {
                             autoReplyEnabled = it
-                            viewModel.updateAutoReply(it, autoReplyAiEnabled, autoReplyText)
+                            viewModel.updateAutoReply(
+                                enabled = it,
+                                aiEnabled = autoReplyAiEnabled,
+                                text = autoReplyText,
+                                notice = if (it) "Offline Auto-Reply turned on" else "Offline Auto-Reply turned off"
+                            )
                         }
                     )
 
@@ -415,68 +429,107 @@ fun SettingsScreen(
 
                     ToggleRow(
                         title = "Let MewChat AI answer questions",
-                        subtitle = "Uses Gemini AI while keeping private memories hidden",
+                        subtitle = "Uses MewChat AI while keeping private memories hidden",
                         checked = autoReplyAiEnabled,
                         tag = "settings_autoreply_ai_switch",
                         onCheckedChange = {
                             autoReplyAiEnabled = it
-                            viewModel.updateAutoReply(autoReplyEnabled, it, autoReplyText)
+                            viewModel.updateAutoReply(
+                                enabled = autoReplyEnabled,
+                                aiEnabled = it,
+                                text = autoReplyText,
+                                notice = if (it) "MewChat AI auto-reply turned on" else "MewChat AI auto-reply turned off"
+                            )
                         }
                     )
 
                     Button(
                         onClick = {
-                            viewModel.updateAutoReply(autoReplyEnabled, autoReplyAiEnabled, autoReplyText)
-                            viewModel.showToast("Auto-reply settings saved")
+                            viewModel.updateAutoReply(
+                                enabled = autoReplyEnabled,
+                                aiEnabled = autoReplyAiEnabled,
+                                text = autoReplyText,
+                                notice = "Auto-reply settings saved"
+                            )
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("settings_autoreply_save_button"),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MewVioletBright)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Text("Save Auto-Reply")
                     }
                 }
 
-                // Theme & Wallpaper Card
+                // App Theme Card
                 SettingsCard {
-                    Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                    ToggleRow(
-                        title = "Dark Soft Purple Theme",
-                        subtitle = "Switch between dark plum and light lavender mist",
-                        checked = settings.darkTheme,
-                        tag = "settings_theme_switch",
-                        onCheckedChange = { viewModel.setDarkTheme(it) }
-                    )
-                    Text("Chat Wallpaper", style = MaterialTheme.typography.bodyMedium)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        WALLPAPER_SWATCHES.forEachIndexed { idx, colors ->
-                            val selected = settings.wallpaperIndex == idx
-                            Box(
+                        Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("App Theme", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Choose a mood for your entire app",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppThemeStyle.entries.forEach { style ->
+                            val selected = settings.appTheme == style
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(colors))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .border(
-                                        width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(16.dp)
                                     )
-                                    .clickable { viewModel.setWallpaperIndex(idx) }
-                                    .testTag("settings_wallpaper_$idx"),
-                                contentAlignment = Alignment.Center
+                                    .clickable { viewModel.setAppTheme(style) }
+                                    .testTag("settings_theme_${style.key}")
                             ) {
-                                if (selected) {
-                                    Icon(
-                                        Icons.Default.Check,
-                                        contentDescription = "Selected wallpaper",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(listOf(style.swatchPrimary, style.swatchSecondary))
+                                            )
+                                            .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = style.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -539,7 +592,7 @@ private fun NavRow(
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = MewVioletBright, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
@@ -557,6 +610,7 @@ private fun ToggleRow(
     tag: String,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val extras = LocalMewThemeExtras.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -569,6 +623,14 @@ private fun ToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                checkedBorderColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = extras.switchOffThumb,
+                uncheckedTrackColor = extras.switchOffTrack,
+                uncheckedBorderColor = extras.switchOffBorder
+            ),
             modifier = Modifier.testTag(tag)
         )
     }
