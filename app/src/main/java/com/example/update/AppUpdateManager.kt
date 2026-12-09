@@ -37,8 +37,7 @@ sealed interface UpdateDownloadStatus {
 }
 
 object AppUpdateManager {
-    // Replace USERNAME with your GitHub username when publishing releases to myapp-update.
-    const val GITHUB_UPDATE_OWNER = "USERNAME"
+    const val GITHUB_UPDATE_OWNER = "t78854150-bit"
     const val GITHUB_UPDATE_REPO = "myapp-update"
     private const val UPDATE_ASSET_NAME = "update.apk"
 
