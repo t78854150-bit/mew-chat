@@ -71,8 +71,8 @@ object AppUpdateManager {
     }
 
     suspend fun checkForUpdate(context: Context): AppUpdateInfo? = withContext(Dispatchers.IO) {
-        try {
-            val installedVersionCode = getInstalledVersionCode(context) ?: return@withContext null
+        runCatching {
+            val installedVersionCode = getInstalledVersionCode(context) ?: return@runCatching null
             val url = "https://api.github.com/repos/$GITHUB_UPDATE_OWNER/$GITHUB_UPDATE_REPO/releases/latest"
             val request = Request.Builder()
                 .url(url)
@@ -82,17 +82,17 @@ object AppUpdateManager {
                 .build()
 
             val bodyString = httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
+                if (!response.isSuccessful) return@runCatching null
                 response.body?.string().orEmpty()
             }
-            if (bodyString.isBlank()) return@withContext null
+            if (bodyString.isBlank()) return@runCatching null
 
             val json = JSONObject(bodyString)
             val tagName = json.optString("tag_name", "").trim()
-            val remoteVersionCode = parseTagVersion(tagName) ?: return@withContext null
-            if (remoteVersionCode <= installedVersionCode) return@withContext null
+            val remoteVersionCode = parseTagVersion(tagName) ?: return@runCatching null
+            if (remoteVersionCode <= installedVersionCode) return@runCatching null
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
+            val assets = json.optJSONArray("assets") ?: return@runCatching null
             var apkDownloadUrl: String? = null
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
@@ -104,18 +104,13 @@ object AppUpdateManager {
                     }
                 }
             }
-            val finalUrl = apkDownloadUrl ?: return@withContext null
+            val finalUrl = apkDownloadUrl ?: return@runCatching null
             AppUpdateInfo(
                 tagName = tagName,
                 versionCode = remoteVersionCode,
                 downloadUrl = finalUrl
             )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            // If offline or any error happens, silently ignore and never crash.
-            null
-        }
+        }.getOrNull()
     }
 
     fun downloadAndInstallApk(
