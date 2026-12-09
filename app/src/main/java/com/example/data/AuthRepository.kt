@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val AUTH_TAG = "PhonePassAuth"
 
@@ -65,12 +66,18 @@ fun signUpWithPhoneAndPassword(
             val user = result.user
             if (user != null) {
                 runCatching {
-                    val profileUpdates = userProfileChangeRequest {
-                        this.displayName = cleanName.take(30)
+                    withTimeoutOrNull(4_000L) {
+                        val profileUpdates = userProfileChangeRequest {
+                            this.displayName = cleanName.take(30)
+                        }
+                        user.updateProfile(profileUpdates).await()
                     }
-                    user.updateProfile(profileUpdates).await()
                 }
-                runCatching { user.getIdToken(true).await() }
+                runCatching {
+                    withTimeoutOrNull(4_000L) {
+                        user.getIdToken(true).await()
+                    }
+                }
             }
             onSuccess(cleanName.take(30), validPhone, password)
         } catch (e: CancellationException) {
@@ -109,7 +116,11 @@ fun signInWithPhoneAndPassword(
     scope.launch {
         try {
             val result = Firebase.auth.signInWithEmailAndPassword(email, password).await()
-            runCatching { result.user?.getIdToken(true)?.await() }
+            runCatching {
+                withTimeoutOrNull(4_000L) {
+                    result.user?.getIdToken(true)?.await()
+                }
+            }
             onSuccess(validPhone, password)
         } catch (e: CancellationException) {
             throw e

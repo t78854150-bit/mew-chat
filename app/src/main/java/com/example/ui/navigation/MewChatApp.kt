@@ -166,6 +166,7 @@ fun MewChatApp(
     var pendingDisplayName by remember { mutableStateOf("") }
     var pendingPhone by remember { mutableStateOf("") }
     var pendingPassword by remember { mutableStateOf("") }
+    var authInProgress by remember { mutableStateOf(false) }
 
     var isLocked by remember { mutableStateOf(false) }
     var initializedLockCheck by remember { mutableStateOf(false) }
@@ -348,10 +349,24 @@ fun MewChatApp(
                 MewListenerService.syncState(appContext, false)
             }
             AuthScreen(
-                onAuthSuccess = { name, phone, password ->
+                appScope = scope,
+                onAuthPending = { name, phone, password ->
                     pendingDisplayName = name
                     pendingPhone = phone
                     pendingPassword = password
+                    authInProgress = true
+                },
+                onAuthFailed = {
+                    pendingDisplayName = ""
+                    pendingPhone = ""
+                    pendingPassword = ""
+                    authInProgress = false
+                },
+                onAuthSuccess = { name, phone, password ->
+                    if (name.isNotBlank()) pendingDisplayName = name
+                    if (phone.isNotBlank()) pendingPhone = phone
+                    if (password.isNotBlank()) pendingPassword = password
+                    authInProgress = false
                 }
             )
             return@MewChatTheme
@@ -370,48 +385,41 @@ fun MewChatApp(
             }.collectAsStateWithLifecycle(initialValue = UiState.Loading)
 
             LaunchedEffect(accountState) {
-                if (accountState is UiState.Success) {
-                    userAccountHolder.value = (accountState as UiState.Success).data
+                val acc = (accountState as? UiState.Success)?.data
+                if (acc != null) {
+                    userAccountHolder.value = acc
                 }
             }
 
-            LaunchedEffect(user.uid, accountState, sessionAttempt) {
-                if (sessionReady) return@LaunchedEffect
-                if (accountState is UiState.Success) {
-                    val acc = (accountState as UiState.Success).data
-                    val phone = pendingPhone
-                        .ifBlank { user.phoneNumber.orEmpty() }
-                        .ifBlank { authEmailToE164(user.email) }
-                        .ifBlank { acc?.phoneNumber.orEmpty() }
-                    val name = pendingDisplayName
-                        .ifBlank { acc?.displayName.orEmpty() }
-                        .ifBlank { user.displayName.orEmpty() }
-                        .ifBlank { phone.ifBlank { "Mew Friend" } }
+            LaunchedEffect(user.uid, sessionAttempt, authInProgress) {
+                if (sessionReady || authInProgress) return@LaunchedEffect
+                val phone = pendingPhone
+                    .ifBlank { user.phoneNumber.orEmpty() }
+                    .ifBlank { authEmailToE164(user.email) }
+                val name = pendingDisplayName
+                    .ifBlank { user.displayName.orEmpty() }
 
-                    chatRepo.ensureUserSessionAndKeys(
-                        context = appContext,
-                        displayName = name,
-                        phoneLabel = phone,
-                        rawPassword = pendingPassword.ifBlank { null }
-                    ).onSuccess { initializedAcc ->
-                        userAccountHolder.value = initializedAcc
-                        pendingPassword = ""
-                        sessionError = null
-                        sessionReady = true
-                    }.onFailure { err ->
-                        sessionError = err.localizedMessage ?: "Could not initialize encrypted session"
-                    }
+                chatRepo.ensureUserSessionAndKeys(
+                    context = appContext,
+                    displayName = name,
+                    phoneLabel = phone,
+                    rawPassword = pendingPassword.ifBlank { null }
+                ).onSuccess { initializedAcc ->
+                    userAccountHolder.value = initializedAcc
+                    pendingDisplayName = ""
+                    pendingPhone = ""
+                    pendingPassword = ""
+                    sessionError = null
+                    sessionReady = true
+                }.onFailure { err ->
+                    sessionError = err.localizedMessage ?: "Could not initialize encrypted session"
                 }
             }
 
-            when (val acc = accountState) {
-                UiState.Loading -> {
-                    LoadingScreen()
-                }
-
-                is UiState.Error -> {
+            when {
+                !sessionReady && sessionError != null -> {
                     ErrorRetryScreen(
-                        message = acc.message,
+                        message = sessionError.orEmpty(),
                         onRetry = {
                             sessionError = null
                             sessionReady = false
@@ -422,6 +430,7 @@ fun MewChatApp(
                             pendingDisplayName = ""
                             pendingPhone = ""
                             pendingPassword = ""
+                            authInProgress = false
                             scope.launch {
                                 prefsRepo.setCachedRoomId("")
                                 signOutUser(scope)
@@ -430,31 +439,11 @@ fun MewChatApp(
                     )
                 }
 
-                is UiState.Success -> {
-                    if (!sessionReady) {
-                        if (sessionError != null) {
-                            ErrorRetryScreen(
-                                message = sessionError.orEmpty(),
-                                onRetry = {
-                                    sessionError = null
-                                    sessionReady = false
-                                    sessionAttempt++
-                                },
-                                onSignOut = {
-                                    MewListenerService.syncState(appContext, false)
-                                    pendingDisplayName = ""
-                                    pendingPhone = ""
-                                    pendingPassword = ""
-                                    scope.launch {
-                                        prefsRepo.setCachedRoomId("")
-                                        signOutUser(scope)
-                                    }
-                                }
-                            )
-                        } else {
-                            LoadingScreen()
-                        }
-                    } else {
+                !sessionReady -> {
+                    LoadingScreen()
+                }
+
+                else -> {
                         val chatsListVm: ChatsListViewModel = viewModel(
                             key = "home_${user.uid}",
                             factory = viewModelFactory {
@@ -684,6 +673,7 @@ fun MewChatApp(
                                             pendingDisplayName = ""
                                             pendingPhone = ""
                                             pendingPassword = ""
+                                            authInProgress = false
                                             scope.launch {
                                                 val rooms = chatRepo.fetchUserRoomsOnce(user.uid)
                                                 rooms.forEach { r ->
@@ -697,7 +687,6 @@ fun MewChatApp(
                                 }
                             }
                         }
-                    }
                 }
             }
         }

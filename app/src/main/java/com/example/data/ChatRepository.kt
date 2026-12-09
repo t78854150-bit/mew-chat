@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.crypto.SecretKey
 
 class ChatRepository(
@@ -131,12 +132,13 @@ class ChatRepository(
         var path = "users"
         return try {
             val uid = requireUserId()
-            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+            runCatching { withTimeoutOrNull(6_000L) { auth.currentUser?.getIdToken(true)?.await() } }
 
             val userRef = db.collection("users").document(uid)
             path = userRef.path
-            val existingSnap = runCatching { userRef.get(Source.SERVER).await() }
-                .getOrElse { userRef.get().await() }
+            val existingSnap = runCatching {
+                withTimeoutOrNull(8_000L) { userRef.get(Source.SERVER).await() }
+            }.getOrNull() ?: userRef.get().await()
             val existingAcc = if (existingSnap.exists()) {
                 existingSnap.toObject(UserAccount::class.java)
             } else null
@@ -221,7 +223,9 @@ class ChatRepository(
 
             val dirRef = db.collection("phoneDirectory").document(resolvedPhoneKey)
             path = dirRef.path
-            val dirSnap = runCatching { dirRef.get(Source.SERVER).await() }.getOrNull()
+            val dirSnap = runCatching {
+                withTimeoutOrNull(8_000L) { dirRef.get(Source.SERVER).await() }
+            }.getOrNull() ?: runCatching { dirRef.get().await() }.getOrNull()
             if (dirSnap == null || !dirSnap.exists()) {
                 dirRef.set(
                     mapOf(
@@ -236,19 +240,28 @@ class ChatRepository(
                     )
                 ).await()
             } else {
-                dirRef.update(
-                    mapOf(
-                        "phoneNumber" to resolvedPhone,
-                        "displayName" to cleanName,
-                        "avatarBase64" to avatarB64,
-                        "e2eePublicKey" to identity.publicKeyB64.take(512),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val existingDir = dirSnap.toObject(PhoneDirectoryEntry::class.java)
+                if (existingDir == null ||
+                    existingDir.phoneNumber != resolvedPhone ||
+                    existingDir.displayName != cleanName ||
+                    existingDir.avatarBase64 != avatarB64 ||
+                    existingDir.e2eePublicKey != identity.publicKeyB64
+                ) {
+                    dirRef.update(
+                        mapOf(
+                            "phoneNumber" to resolvedPhone,
+                            "displayName" to cleanName,
+                            "avatarBase64" to avatarB64,
+                            "e2eePublicKey" to identity.publicKeyB64.take(512),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
 
-            val finalAcc = userRef.get().await().toObject(UserAccount::class.java)
-                ?: UserAccount(
+            val finalAcc = runCatching {
+                withTimeoutOrNull(5_000L) { userRef.get().await().toObject(UserAccount::class.java) }
+            }.getOrNull() ?: UserAccount(
                     id = uid,
                     userId = uid,
                     displayName = cleanName,

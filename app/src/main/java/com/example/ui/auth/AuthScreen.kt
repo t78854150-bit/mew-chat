@@ -69,12 +69,15 @@ import com.example.data.signUpWithPhoneAndPassword
 import com.example.ui.theme.L10n
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.str
+import kotlinx.coroutines.CoroutineScope
 
 @Composable
 fun AuthScreen(
+    appScope: CoroutineScope = rememberCoroutineScope(),
+    onAuthPending: (displayName: String, e164Phone: String, password: String) -> Unit = { _, _, _ -> },
+    onAuthFailed: () -> Unit = {},
     onAuthSuccess: (displayName: String, e164Phone: String, password: String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val appLanguage = LocalAppLanguage.current
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Login, 1 = Sign Up
@@ -118,12 +121,13 @@ fun AuthScreen(
                 return
             }
             isLoading = true
+            onAuthPending(displayName.trim(), normalized, passwordInput)
             signUpWithPhoneAndPassword(
                 displayName = displayName,
                 e164Phone = normalized,
                 password = passwordInput,
                 confirmPassword = confirmPasswordInput,
-                scope = scope,
+                scope = appScope,
                 onSuccess = { cleanName, e164, pwd ->
                     isLoading = false
                     onAuthSuccess(cleanName, e164, pwd)
@@ -131,6 +135,7 @@ fun AuthScreen(
                 onError = { msg ->
                     isLoading = false
                     errorMessage = msg
+                    onAuthFailed()
                 }
             )
         } else {
@@ -139,10 +144,11 @@ fun AuthScreen(
                 return
             }
             isLoading = true
+            onAuthPending("", normalized, passwordInput)
             signInWithPhoneAndPassword(
                 e164Phone = normalized,
                 password = passwordInput,
-                scope = scope,
+                scope = appScope,
                 onSuccess = { e164, pwd ->
                     isLoading = false
                     onAuthSuccess("", e164, pwd)
@@ -150,6 +156,7 @@ fun AuthScreen(
                 onError = { msg ->
                     isLoading = false
                     errorMessage = msg
+                    onAuthFailed()
                 }
             )
         }
