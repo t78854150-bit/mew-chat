@@ -3,14 +3,15 @@ package com.example.data
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.crypto.E2eeCryptoManager
 import com.google.firebase.Firebase
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +20,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import kotlin.random.Random
+import javax.crypto.SecretKey
 
 class ChatRepository(
     private val db: FirebaseFirestore,
@@ -65,6 +66,23 @@ class ChatRepository(
                 }
         }
 
+    fun observeUserRooms(uid: String): Flow<List<ChatRoom>> =
+        unwrapFirestoreFlow("rooms", uid) {
+            db.collection("rooms")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { room ->
+                            maxOf(
+                                room.lastMessageTimeMs,
+                                room.updatedAt?.seconds?.times(1000L) ?: 0L,
+                                room.createdAt?.seconds?.times(1000L) ?: 0L
+                            )
+                        }
+                }
+        }
+
     fun observeRoom(roomId: String, currentUid: String): Flow<ChatRoom?> =
         unwrapFirestoreFlow("rooms/$roomId", currentUid) {
             db.collection("rooms").document(roomId)
@@ -90,6 +108,7 @@ class ChatRepository(
         unwrapFirestoreFlow("rooms/$roomId/messages", currentUid) {
             db.collection("rooms").document(roomId)
                 .collection("messages")
+                .whereArrayContains("memberUids", currentUid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -103,104 +122,143 @@ class ChatRepository(
                 }
         }
 
-    fun observeMemoryItems(uid: String): Flow<List<MemoryItem>> =
-        unwrapFirestoreFlow("users/$uid/memoryItems", uid) {
-            db.collection("users").document(uid)
-                .collection("memoryItems")
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(MemoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
-                }
-        }
-
-    fun observeMemoryMeta(uid: String): Flow<MemoryMeta> =
-        unwrapFirestoreFlow("users/$uid/memoryMeta/learning", uid) {
-            db.collection("users").document(uid)
-                .collection("memoryMeta").document("learning")
-                .snapshots()
-                .map { snap ->
-                    snap.toObject(MemoryMeta::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        ?: MemoryMeta(id = "learning")
-                }
-        }
-
-    suspend fun ensureUserAccount(displayName: String, phoneLabel: String): Result<Unit> {
+    suspend fun ensureUserSessionAndKeys(
+        context: Context,
+        displayName: String,
+        phoneLabel: String,
+        rawPassword: String?
+    ): Result<UserAccount> {
         var path = "users"
         return try {
             val uid = requireUserId()
-            val cleanName = displayName.trim().ifBlank { "Mew Friend" }.take(30)
-            val cleanPhone = phoneLabel.trim().take(24)
-            val ref = db.collection("users").document(uid)
-            path = ref.path
-            val existing = ref.get().await()
-            if (!existing.exists()) {
-                ref.set(
+            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+
+            val userRef = db.collection("users").document(uid)
+            path = userRef.path
+            val existingSnap = runCatching { userRef.get(Source.SERVER).await() }
+                .getOrElse { userRef.get().await() }
+            val existingAcc = if (existingSnap.exists()) {
+                existingSnap.toObject(UserAccount::class.java)
+            } else null
+
+            val resolvedPhone = (
+                auth.currentUser?.phoneNumber.orEmpty()
+                    .ifBlank { authEmailToE164(auth.currentUser?.email) }
+                    .ifBlank { existingAcc?.phoneNumber.orEmpty() }
+                    .ifBlank { phoneLabel }
+                ).let { normalizePhoneToE164(it) ?: it.trim() }.take(24)
+
+            val resolvedPhoneKey = phoneToPhoneKey(resolvedPhone)
+            require(resolvedPhoneKey.length >= 5) { "Valid phone number is required." }
+
+            val cleanName = displayName.trim()
+                .ifBlank { existingAcc?.displayName.orEmpty() }
+                .ifBlank { auth.currentUser?.displayName.orEmpty() }
+                .ifBlank { resolvedPhone }
+                .take(30)
+
+            val avatarB64 = existingAcc?.avatarBase64.orEmpty().take(235_000)
+
+            var identity = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
+            if (identity == null && existingAcc != null &&
+                existingAcc.encryptedPrivateKey.isNotBlank() &&
+                existingAcc.e2eePublicKey.isNotBlank() &&
+                !rawPassword.isNullOrBlank()
+            ) {
+                val recoveredPriv = E2eeCryptoManager.unwrapPrivateKeyWithPassword(
+                    wrappedPayload = existingAcc.encryptedPrivateKey,
+                    password = rawPassword,
+                    uid = uid
+                )
+                if (recoveredPriv != null) {
+                    E2eeCryptoManager.saveLocalIdentity(context, uid, existingAcc.e2eePublicKey, recoveredPriv)
+                    identity = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
+                }
+            }
+            if (identity == null) {
+                identity = E2eeCryptoManager.generateAndStoreIdentity(context, uid)
+            }
+
+            val wrappedBackup = when {
+                !rawPassword.isNullOrBlank() ->
+                    E2eeCryptoManager.wrapPrivateKeyWithPassword(identity.privateKey, rawPassword, uid)
+                existingAcc?.encryptedPrivateKey?.isNotBlank() == true ->
+                    existingAcc.encryptedPrivateKey
+                else -> ""
+            }.take(1024)
+
+            if (existingAcc == null) {
+                userRef.set(
                     mapOf(
                         "userId" to uid,
                         "displayName" to cleanName,
-                        "phoneLabel" to cleanPhone,
-                        "activeRoomId" to "",
+                        "phoneNumber" to resolvedPhone,
+                        "phoneKey" to resolvedPhoneKey,
+                        "avatarBase64" to avatarB64,
+                        "e2eePublicKey" to identity.publicKeyB64.take(512),
+                        "encryptedPrivateKey" to wrappedBackup,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun ensureFixedPairRoom(
-        displayName: String,
-        phoneLabel: String
-    ): Result<String> {
-        var path = "rooms/$FIXED_PAIR_ROOM_ID"
-        return try {
-            val uid = requireUserId()
-            val verifiedPhone = auth.currentUser?.phoneNumber.orEmpty()
-                .ifBlank { authEmailToE164(auth.currentUser?.email) }
-                .ifBlank { phoneLabel }
-            val cleanPhone = verifiedPhone.trim().take(24)
-            val cleanName = displayName.trim().ifBlank { cleanPhone.ifBlank { "Mew Friend" } }.take(30)
-
-            val roomRef = db.collection("rooms").document(FIXED_PAIR_ROOM_ID)
-            path = roomRef.path
-            val snap = roomRef.get().await()
-            if (!snap.exists()) {
-                roomRef.set(
+            } else if (existingAcc.e2eePublicKey != identity.publicKeyB64 ||
+                existingAcc.displayName != cleanName ||
+                existingAcc.phoneNumber != resolvedPhone ||
+                existingAcc.phoneKey != resolvedPhoneKey ||
+                (!rawPassword.isNullOrBlank() && existingAcc.encryptedPrivateKey != wrappedBackup)
+            ) {
+                userRef.update(
                     mapOf(
-                        "creatorId" to uid,
-                        "memberUids" to listOf(uid),
-                        "pinnedMessageId" to "",
-                        "blockedBy" to emptyList<String>(),
+                        "displayName" to cleanName,
+                        "phoneNumber" to resolvedPhone,
+                        "phoneKey" to resolvedPhoneKey,
+                        "e2eePublicKey" to identity.publicKeyB64.take(512),
+                        "encryptedPrivateKey" to wrappedBackup,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val dirRef = db.collection("phoneDirectory").document(resolvedPhoneKey)
+            path = dirRef.path
+            val dirSnap = runCatching { dirRef.get(Source.SERVER).await() }.getOrNull()
+            if (dirSnap == null || !dirSnap.exists()) {
+                dirRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "phoneKey" to resolvedPhoneKey,
+                        "phoneNumber" to resolvedPhone,
+                        "displayName" to cleanName,
+                        "avatarBase64" to avatarB64,
+                        "e2eePublicKey" to identity.publicKeyB64.take(512),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             } else {
-                val room = snap.toObject(ChatRoom::class.java)
-                    ?: return Result.failure(IllegalStateException("Could not read private room."))
-                if (uid !in room.memberUids) {
-                    if (room.memberUids.size >= 2) {
-                        return Result.failure(IllegalStateException("This private room already has 2 members."))
-                    }
-                    roomRef.update(
-                        mapOf(
-                            "memberUids" to (room.memberUids + uid),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
+                dirRef.update(
+                    mapOf(
+                        "phoneNumber" to resolvedPhone,
+                        "displayName" to cleanName,
+                        "avatarBase64" to avatarB64,
+                        "e2eePublicKey" to identity.publicKeyB64.take(512),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             }
 
-            createOrUpdateMemberDoc(FIXED_PAIR_ROOM_ID, uid, cleanName, cleanPhone, "")
-            ensureAndSetUserRoom(uid, cleanName, cleanPhone, FIXED_PAIR_ROOM_ID)
-            Result.success(FIXED_PAIR_ROOM_ID)
+            val finalAcc = userRef.get().await().toObject(UserAccount::class.java)
+                ?: UserAccount(
+                    id = uid,
+                    userId = uid,
+                    displayName = cleanName,
+                    phoneNumber = resolvedPhone,
+                    phoneKey = resolvedPhoneKey,
+                    avatarBase64 = avatarB64,
+                    e2eePublicKey = identity.publicKeyB64,
+                    encryptedPrivateKey = wrappedBackup
+                )
+            Result.success(finalAcc)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -209,221 +267,218 @@ class ChatRepository(
         }
     }
 
-    suspend fun createPrivateRoom(
-        displayName: String,
-        phoneLabel: String,
-        avatarBase64: String
-    ): Result<String> {
-        var path = "rooms"
+    suspend fun findUserByPhone(rawQuery: String): Result<PhoneDirectoryEntry?> {
+        var path = "phoneDirectory"
         return try {
-            val uid = requireUserId()
-            val cleanName = displayName.trim().ifBlank { "Mew Friend" }.take(30)
-            val cleanPhone = phoneLabel.trim().take(24)
-
-            var roomId = generateRoomCode()
-            repeat(4) {
-                val snap = db.collection("rooms").document(roomId).get().await()
-                if (!snap.exists()) return@repeat
-                roomId = generateRoomCode()
+            requireUserId()
+            val e164 = normalizePhoneToE164(rawQuery)
+                ?: return Result.failure(IllegalArgumentException("Enter a valid phone number (e.g. 017XXXXXXXX)."))
+            val key = phoneToPhoneKey(e164)
+            require(key.length in 5..20) { "Enter a valid phone number." }
+            val ref = db.collection("phoneDirectory").document(key)
+            path = ref.path
+            val snap = runCatching { ref.get(Source.SERVER).await() }
+                .getOrElse { ref.get().await() }
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                Result.success(snap.toObject(PhoneDirectoryEntry::class.java))
             }
-
-            val roomRef = db.collection("rooms").document(roomId)
-            path = roomRef.path
-            roomRef.set(
-                mapOf(
-                    "creatorId" to uid,
-                    "memberUids" to listOf(uid),
-                    "pinnedMessageId" to "",
-                    "blockedBy" to emptyList<String>(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            createOrUpdateMemberDoc(roomId, uid, cleanName, cleanPhone, avatarBase64)
-            ensureAndSetUserRoom(uid, cleanName, cleanPhone, roomId)
-            Result.success(roomId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }
 
-    suspend fun joinPrivateRoom(
-        rawCode: String,
-        displayName: String,
-        phoneLabel: String,
-        avatarBase64: String
+    suspend fun openOrCreateDirectRoom(
+        partner: PhoneDirectoryEntry,
+        myAccount: UserAccount
     ): Result<String> {
         var path = "rooms"
         return try {
-            val uid = requireUserId()
-            val roomId = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9_\\-]"), "")
-            require(roomId.length in 4..32) { "Please enter a valid room code." }
-
-            val cleanName = displayName.trim().ifBlank { "Mew Friend" }.take(30)
-            val cleanPhone = phoneLabel.trim().take(24)
-
+            val myUid = requireUserId()
+            require(partner.userId.isNotBlank() && partner.userId != myUid) {
+                "Choose a friend's registered number to start chatting."
+            }
+            val roomId = directRoomIdFor(myUid, partner.userId)
+            val sortedMembers = listOf(myUid, partner.userId).sorted()
             val roomRef = db.collection("rooms").document(roomId)
             path = roomRef.path
-            val snap = roomRef.get().await()
-            if (!snap.exists()) {
-                return Result.failure(IllegalArgumentException("No room found with code $roomId"))
-            }
-            val room = snap.toObject(ChatRoom::class.java)
-                ?: return Result.failure(IllegalStateException("Could not read room details."))
 
-            if (uid !in room.memberUids) {
-                if (room.memberUids.size >= 2) {
-                    return Result.failure(IllegalStateException("This private room is already full (2 members max)."))
-                }
-                roomRef.update(
+            val roomSnap = runCatching { roomRef.get(Source.SERVER).await() }
+                .getOrElse { roomRef.get().await() }
+            if (!roomSnap.exists()) {
+                roomRef.set(
                     mapOf(
-                        "memberUids" to (room.memberUids + uid),
+                        "creatorId" to myUid,
+                        "memberUids" to sortedMembers,
+                        "pinnedMessageId" to "",
+                        "blockedBy" to emptyList<String>(),
+                        "lastMessageCipher" to "",
+                        "lastMessageType" to "",
+                        "lastMessageSenderId" to "",
+                        "lastMessageTimeMs" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
 
-            createOrUpdateMemberDoc(roomId, uid, cleanName, cleanPhone, avatarBase64)
-            ensureAndSetUserRoom(uid, cleanName, cleanPhone, roomId)
+            ensureMemberDoc(
+                roomId = roomId,
+                targetUid = myUid,
+                displayName = myAccount.displayName.ifBlank { "Mew Friend" },
+                phoneLabel = myAccount.phoneNumber,
+                avatarBase64 = myAccount.avatarBase64,
+                e2eePublicKey = myAccount.e2eePublicKey,
+                markOnline = true
+            )
+            ensureMemberDoc(
+                roomId = roomId,
+                targetUid = partner.userId,
+                displayName = partner.displayName.ifBlank { partner.phoneNumber },
+                phoneLabel = partner.phoneNumber,
+                avatarBase64 = partner.avatarBase64,
+                e2eePublicKey = partner.e2eePublicKey,
+                markOnline = false
+            )
+
             Result.success(roomId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
 
-    suspend fun leaveRoom(): Result<Unit> {
-        var path = "users"
+    suspend fun verifyOrRepairDirectRoomMember(
+        roomId: String,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        var path = "rooms/$roomId/members"
         return try {
             val uid = requireUserId()
-            val userRef = db.collection("users").document(uid)
-            path = userRef.path
-            userRef.update(
-                mapOf(
-                    "activeRoomId" to "",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+            ensureMemberDoc(
+                roomId = roomId,
+                targetUid = uid,
+                displayName = myAccount.displayName.ifBlank { "Mew Friend" },
+                phoneLabel = myAccount.phoneNumber,
+                avatarBase64 = myAccount.avatarBase64,
+                e2eePublicKey = myAccount.e2eePublicKey,
+                markOnline = true
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
 
-    private suspend fun ensureAndSetUserRoom(
-        uid: String,
-        cleanName: String,
-        cleanPhone: String,
-        roomId: String
-    ) {
-        val userRef = db.collection("users").document(uid)
-        val userSnap = userRef.get().await()
-        if (!userSnap.exists()) {
-            userRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "displayName" to cleanName,
-                    "phoneLabel" to cleanPhone,
-                    "activeRoomId" to roomId,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        } else {
-            userRef.update(
-                mapOf(
-                    "displayName" to cleanName,
-                    "phoneLabel" to cleanPhone,
-                    "activeRoomId" to roomId,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
-    }
-
-    private suspend fun createOrUpdateMemberDoc(
+    private suspend fun ensureMemberDoc(
         roomId: String,
-        uid: String,
+        targetUid: String,
         displayName: String,
         phoneLabel: String,
-        avatarBase64: String
+        avatarBase64: String,
+        e2eePublicKey: String,
+        markOnline: Boolean
     ) {
         val memberRef = db.collection("rooms").document(roomId)
-            .collection("members").document(uid)
-        val snap = memberRef.get().await()
+            .collection("members").document(targetUid)
+        val snap = runCatching { memberRef.get(Source.SERVER).await() }
+            .getOrElse { memberRef.get().await() }
         val nowMs = System.currentTimeMillis()
         if (!snap.exists()) {
             memberRef.set(
                 mapOf(
-                    "userId" to uid,
-                    "displayName" to displayName.take(30),
-                    "phoneLabel" to phoneLabel.take(24),
+                    "userId" to targetUid,
+                    "displayName" to displayName.trim().ifBlank { "Mew Friend" }.take(30),
+                    "phoneLabel" to phoneLabel.trim().take(24),
                     "avatarBase64" to avatarBase64.take(235_000),
-                    "online" to true,
+                    "e2eePublicKey" to e2eePublicKey.take(512),
+                    "online" to markOnline,
                     "typing" to false,
-                    "lastSeenMs" to nowMs,
+                    "lastSeenMs" to if (markOnline) nowMs else 0L,
                     "deliveredMs" to 0L,
                     "readMs" to 0L,
                     "sendReadReceipts" to true,
-                    "autoReplyEnabled" to false,
-                    "autoReplyAiEnabled" to false,
-                    "autoReplyText" to DEFAULT_AUTO_REPLY_TEXT,
-                    "publicMemoryCard" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-        } else {
-            memberRef.update(
-                mapOf(
-                    "online" to true,
-                    "lastSeenMs" to nowMs,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+        } else if (markOnline) {
+            val updates = mutableMapOf<String, Any>(
+                "online" to true,
+                "lastSeenMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (e2eePublicKey.isNotBlank()) updates["e2eePublicKey"] = e2eePublicKey.take(512)
+            if (displayName.isNotBlank()) updates["displayName"] = displayName.trim().take(30)
+            if (avatarBase64.isNotBlank()) updates["avatarBase64"] = avatarBase64.take(235_000)
+            memberRef.update(updates).await()
         }
     }
 
-    suspend fun sendMessage(
+    suspend fun sendEncryptedMessage(
         roomId: String,
         memberUids: List<String>,
+        roomKey: SecretKey,
         type: MessageType,
-        text: String = "",
-        mediaPayload: String = "",
+        plainText: String = "",
+        plainMediaPayload: String = "",
         mediaDurationMs: Long = 0L,
-        replyToId: String = "",
-        autoReplySenderId: String? = null
+        replyToId: String = ""
     ): Result<Unit> {
         var path = "rooms/$roomId/messages"
         return try {
             val uid = requireUserId()
-            require(roomId.isNotBlank() && memberUids.isNotEmpty()) { "Room is not ready." }
-            val cleanText = text.trim().take(4000)
+            require(roomId.isNotBlank() && memberUids.size == 2) { "Chat room is not ready." }
+            val cleanText = plainText.trim().take(4000)
             if (type == MessageType.TEXT && cleanText.isEmpty()) {
                 return Result.failure(IllegalArgumentException("Message cannot be empty."))
             }
+
+            val encryptedText = if (cleanText.isNotEmpty()) {
+                E2eeCryptoManager.encryptText(cleanText, roomKey, roomId)
+            } else ""
+
+            val encryptedMedia = when {
+                plainMediaPayload.isBlank() -> ""
+                type == MessageType.TEXT -> E2eeCryptoManager.encryptText(plainMediaPayload, roomKey, roomId)
+                else -> E2eeCryptoManager.encryptMediaBase64(plainMediaPayload, roomKey, roomId)
+            }
+
+            require(encryptedText.length <= 8000) { "Message is too long to encrypt." }
+            require(encryptedMedia.length <= 960_000) { "Media attachment is too large." }
+
+            val summaryPlain = when (type) {
+                MessageType.TEXT -> cleanText.take(120)
+                MessageType.IMAGE -> when {
+                    mediaDurationMs == VIEW_ONCE_MEDIA_MARKER -> "💣 View-once photo"
+                    cleanText.isNotBlank() -> "📷 ${cleanText.take(90)}"
+                    else -> "📷 Photo"
+                }
+                MessageType.AUDIO -> "🎤 Voice message"
+            }
+            val encryptedSummary = E2eeCryptoManager.encryptText(summaryPlain, roomKey, roomId).take(4000)
+
             val docRef = db.collection("rooms").document(roomId).collection("messages").document()
             path = docRef.path
-            val isAuto = autoReplySenderId != null && autoReplySenderId != uid
-            val senderId = autoReplySenderId ?: uid
             val nowMs = System.currentTimeMillis()
             docRef.set(
                 mapOf(
                     "authorUid" to uid,
-                    "senderId" to senderId,
+                    "senderId" to uid,
                     "memberUids" to memberUids,
                     "type" to type.name,
-                    "text" to cleanText,
-                    "mediaPayload" to mediaPayload.take(675_000),
+                    "text" to encryptedText,
+                    "mediaPayload" to encryptedMedia,
                     "mediaDurationMs" to mediaDurationMs.coerceAtLeast(0L),
                     "replyToId" to replyToId.take(128),
                     "reactions" to emptyMap<String, String>(),
@@ -431,12 +486,24 @@ class ChatRepository(
                     "hiddenFor" to emptyList<String>(),
                     "deleted" to false,
                     "edited" to false,
-                    "autoReply" to isAuto,
                     "clientTimeMs" to nowMs,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            runCatching {
+                db.collection("rooms").document(roomId).update(
+                    mapOf(
+                        "lastMessageCipher" to encryptedSummary,
+                        "lastMessageType" to type.name,
+                        "lastMessageSenderId" to uid,
+                        "lastMessageTimeMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -446,17 +513,23 @@ class ChatRepository(
         }
     }
 
-    suspend fun editMessage(roomId: String, messageId: String, newText: String): Result<Unit> {
+    suspend fun editEncryptedMessage(
+        roomId: String,
+        messageId: String,
+        newPlainText: String,
+        roomKey: SecretKey
+    ): Result<Unit> {
         val path = "rooms/$roomId/messages/$messageId"
         return try {
             requireUserId()
-            val clean = newText.trim().take(4000)
+            val clean = newPlainText.trim().take(4000)
             require(clean.isNotEmpty()) { "Message cannot be empty." }
+            val cipherText = E2eeCryptoManager.encryptText(clean, roomKey, roomId).take(8000)
             db.collection("rooms").document(roomId)
                 .collection("messages").document(messageId)
                 .update(
                     mapOf(
-                        "text" to clean,
+                        "text" to cipherText,
                         "edited" to true,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -661,35 +734,57 @@ class ChatRepository(
         }
     }
 
-    suspend fun updateProfile(
-        roomId: String,
+    suspend fun updateGlobalProfile(
         displayName: String,
-        phoneLabel: String,
         avatarBase64: String? = null
     ): Result<Unit> {
-        var path = "rooms/$roomId/members"
+        var path = "users"
         return try {
             val uid = requireUserId()
             val cleanName = displayName.trim().ifBlank { "Mew Friend" }.take(30)
-            val cleanPhone = phoneLabel.trim().take(24)
-            val updates = mutableMapOf<String, Any>(
+            val userRef = db.collection("users").document(uid)
+            path = userRef.path
+            val userAcc = userRef.get().await().toObject(UserAccount::class.java)
+
+            val userUpdates = mutableMapOf<String, Any>(
                 "displayName" to cleanName,
-                "phoneLabel" to cleanPhone,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (avatarBase64 != null) {
-                updates["avatarBase64"] = avatarBase64.take(235_000)
+                userUpdates["avatarBase64"] = avatarBase64.take(235_000)
             }
-            val memberRef = db.collection("rooms").document(roomId).collection("members").document(uid)
-            path = memberRef.path
-            memberRef.update(updates).await()
-            db.collection("users").document(uid).update(
-                mapOf(
+            userRef.update(userUpdates).await()
+
+            val phoneKey = userAcc?.phoneKey.orEmpty()
+            if (phoneKey.isNotBlank()) {
+                val dirUpdates = mutableMapOf<String, Any>(
                     "displayName" to cleanName,
-                    "phoneLabel" to cleanPhone,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+                if (avatarBase64 != null) {
+                    dirUpdates["avatarBase64"] = avatarBase64.take(235_000)
+                }
+                runCatching {
+                    db.collection("phoneDirectory").document(phoneKey).update(dirUpdates).await()
+                }
+            }
+
+            val rooms = fetchUserRoomsOnce(uid)
+            rooms.forEach { room ->
+                val memberUpdates = mutableMapOf<String, Any>(
+                    "displayName" to cleanName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (avatarBase64 != null) {
+                    memberUpdates["avatarBase64"] = avatarBase64.take(235_000)
+                }
+                runCatching {
+                    db.collection("rooms").document(room.id)
+                        .collection("members").document(uid)
+                        .update(memberUpdates).await()
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -720,181 +815,52 @@ class ChatRepository(
         }
     }
 
-    suspend fun updateAutoReplySettings(
-        roomId: String,
-        enabled: Boolean,
-        aiEnabled: Boolean,
-        text: String
-    ): Result<Unit> {
-        var path = "rooms/$roomId/members"
+    suspend fun updateAllReadReceiptsSetting(enabled: Boolean): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().ifBlank { DEFAULT_AUTO_REPLY_TEXT }.take(180)
-            val docRef = db.collection("rooms").document(roomId).collection("members").document(uid)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "autoReplyEnabled" to enabled,
-                    "autoReplyAiEnabled" to aiEnabled,
-                    "autoReplyText" to cleanText,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun addMemoryItem(category: String, text: String, createdBy: String = "USER"): Result<Unit> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            val cleanText = text.trim().take(160)
-            require(cleanText.isNotEmpty()) { "Memory text cannot be empty." }
-            val cat = MemoryCategory.fromKey(category).key
-            val isPriv = cat == MemoryCategory.WISH.key || cat == MemoryCategory.DREAM.key
-            val docRef = db.collection("users").document(uid).collection("memoryItems").document()
-            path = docRef.path
-            docRef.set(
-                mapOf(
-                    "category" to cat,
-                    "text" to cleanText,
-                    "createdBy" to createdBy,
-                    "privateItem" to isPriv,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateMemoryItem(itemId: String, text: String): Result<Unit> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            val cleanText = text.trim().take(160)
-            require(cleanText.isNotEmpty()) { "Memory text cannot be empty." }
-            val docRef = db.collection("users").document(uid).collection("memoryItems").document(itemId)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "text" to cleanText,
-                    "createdBy" to "USER",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun toggleMemoryPrivacy(item: MemoryItem): Result<Unit> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("memoryItems").document(item.id)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "privateItem" to !item.privateItem,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteMemoryItem(itemId: String): Result<Unit> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("memoryItems").document(itemId)
-            path = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateMemoryMeta(learnEnabled: Boolean, lastLearnedMs: Long, lastRunMs: Long): Result<Unit> {
-        var path = "users"
-        return try {
-            val uid = requireUserId()
-            val docRef = db.collection("users").document(uid).collection("memoryMeta").document("learning")
-            path = docRef.path
-            docRef.set(
-                mapOf(
-                    "learnEnabled" to learnEnabled,
-                    "lastLearnedEpochMs" to lastLearnedMs.coerceAtLeast(0L),
-                    "lastRunEpochMs" to lastRunMs.coerceAtLeast(0L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun syncPublicMemoryCard(roomId: String, items: List<MemoryItem>): Result<Unit> {
-        var path = "rooms/$roomId/members"
-        return try {
-            val uid = requireUserId()
-            val grouped = items.filter { !it.privateItem }.groupBy { MemoryCategory.fromKey(it.category) }
-            val card = MemoryCategory.entries
-                .mapNotNull { cat ->
-                    val list = grouped[cat] ?: return@mapNotNull null
-                    "${cat.labelBn}: ${list.joinToString("; ") { it.text }}"
+            val rooms = fetchUserRoomsOnce(uid)
+            rooms.forEach { room ->
+                runCatching {
+                    db.collection("rooms").document(room.id)
+                        .collection("members").document(uid)
+                        .update(
+                            mapOf(
+                                "sendReadReceipts" to enabled,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
                 }
-                .joinToString("\n")
-                .take(900)
-            val docRef = db.collection("rooms").document(roomId).collection("members").document(uid)
-            path = docRef.path
-            docRef.update(
-                mapOf(
-                    "publicMemoryCard" to card,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE, "rooms")
             Result.failure(e)
         }
     }
 
-    suspend fun fetchRecentPartnerMessagesOnce(roomId: String, uid: String): List<ChatMessage> {
+    suspend fun fetchUserRoomsOnce(uid: String): List<ChatRoom> {
+        return try {
+            db.collection("rooms")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+                .toObjects(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.lastMessageTimeMs }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "rooms")
+            emptyList()
+        }
+    }
+
+    suspend fun fetchRecentMessagesOnce(roomId: String, uid: String): List<ChatMessage> {
         return try {
             db.collection("rooms").document(roomId)
                 .collection("messages")
+                .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
                 .toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -928,13 +894,6 @@ class ChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, "rooms/$roomId/members/$memberId")
             null
-        }
-    }
-
-    private fun generateRoomCode(): String {
-        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        return buildString(6) {
-            repeat(6) { append(chars[Random.nextInt(chars.length)]) }
         }
     }
 }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,14 +63,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.ALLOWED_E164_PHONES
-import com.example.data.normalizeBanglaPhoneToE164
+import com.example.data.normalizePhoneToE164
 import com.example.data.signInWithPhoneAndPassword
 import com.example.data.signUpWithPhoneAndPassword
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: (displayName: String, e164Phone: String) -> Unit
+    onAuthSuccess: (displayName: String, e164Phone: String, password: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
@@ -84,9 +86,9 @@ fun AuthScreen(
     fun submit() {
         errorMessage = null
         val isSignUp = selectedTab == 1
-        val normalized = normalizeBanglaPhoneToE164(phoneInput)
-        if (normalized == null || normalized !in ALLOWED_E164_PHONES) {
-            errorMessage = "This phone number is not allowed to use Mew Chat."
+        val normalized = normalizePhoneToE164(phoneInput)
+        if (normalized == null) {
+            errorMessage = "Please enter a valid phone number (e.g. 017XXXXXXXX or +88017XXXXXXXX)."
             return
         }
 
@@ -110,9 +112,9 @@ fun AuthScreen(
                 password = passwordInput,
                 confirmPassword = confirmPasswordInput,
                 scope = scope,
-                onSuccess = { cleanName, e164 ->
+                onSuccess = { cleanName, e164, pwd ->
                     isLoading = false
-                    onAuthSuccess(cleanName, e164)
+                    onAuthSuccess(cleanName, e164, pwd)
                 },
                 onError = { msg ->
                     isLoading = false
@@ -129,9 +131,9 @@ fun AuthScreen(
                 e164Phone = normalized,
                 password = passwordInput,
                 scope = scope,
-                onSuccess = { e164 ->
+                onSuccess = { e164, pwd ->
                     isLoading = false
-                    onAuthSuccess("", e164)
+                    onAuthSuccess("", e164, pwd)
                 },
                 onError = { msg ->
                     isLoading = false
@@ -194,6 +196,24 @@ fun AuthScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "End-to-End Encrypted Messenger",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 TabRow(
                     selectedTabIndex = selectedTab,
                     modifier = Modifier
@@ -238,9 +258,9 @@ fun AuthScreen(
 
                 OutlinedTextField(
                     value = phoneInput,
-                    onValueChange = { if (it.length <= 18) phoneInput = it },
+                    onValueChange = { if (it.length <= 20) phoneInput = it },
                     label = { Text("Phone number") },
-                    placeholder = { Text("017XXXXXXXX") },
+                    placeholder = { Text("017XXXXXXXX or +880...") },
                     leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Phone,

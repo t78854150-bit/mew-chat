@@ -1,24 +1,21 @@
 package com.example.ui.chat
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.MewAiRepository
+import com.example.crypto.E2eeCryptoManager
 import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
-import com.example.data.DEFAULT_AUTO_REPLY_TEXT
-import com.example.data.DisappearingTimer
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
-import com.example.data.MemoryItem
-import com.example.data.MemoryMeta
 import com.example.data.MessageType
 import com.example.data.RoomMember
+import com.example.data.SharedIntentHandler
 import com.example.data.UiState
+import com.example.data.UserAccount
 import com.example.data.VIEW_ONCE_MEDIA_MARKER
 import com.example.media.ChatSoundPlayer
 import com.example.media.LinkMetadataFetcher
@@ -28,10 +25,8 @@ import com.example.media.MediaUtils
 import com.example.media.VoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
 import com.example.notifications.AppVisibilityTracker
-import com.example.notifications.MewListenerService
 import com.example.notifications.NotificationHelper
 import com.example.ui.media.PreparedPhotoSend
-import com.example.ui.theme.AppThemeStyle
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -48,20 +43,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-data class AwaySummaryState(
-    val visible: Boolean = false,
-    val missedCount: Int = 0,
-    val urgentCount: Int = 0,
-    val questionCount: Int = 0,
-    val autoRepliedCount: Int = 0,
-    val summaryText: String = "",
-    val loading: Boolean = false,
-    val missedMessageIds: Set<String> = emptySet()
-)
+import javax.crypto.SecretKey
 
 class ChatViewModel(
     private val chatRepo: ChatRepository,
@@ -69,12 +51,16 @@ class ChatViewModel(
     private val prefsRepo: LocalPreferencesRepository,
     private val appContext: Context,
     val currentUserId: String,
-    val roomId: String
+    val roomId: String,
+    private val myAccountProvider: () -> UserAccount?
 ) : ViewModel() {
 
     private val voiceRecorder = VoiceNoteRecorder(appContext)
     private val voicePlayer = VoiceNotePlayer(appContext)
     private val soundPlayer = ChatSoundPlayer(appContext)
+
+    private val connectionRetry = MutableStateFlow(0)
+    private var didAutoRetryPermission = false
 
     private inline fun <T> unwrapUiState(crossinline block: () -> kotlinx.coroutines.flow.Flow<T>) =
         block()
@@ -89,16 +75,19 @@ class ChatViewModel(
                 emit(UiState.Error(root.message ?: "Failed to sync data"))
             }
 
-    val roomState: StateFlow<UiState<ChatRoom?>> = unwrapUiState {
-        chatRepo.observeRoom(roomId, currentUserId)
+    @Suppress("OPT_IN_USAGE")
+    val roomState: StateFlow<UiState<ChatRoom?>> = connectionRetry.flatMapLatest {
+        unwrapUiState { chatRepo.observeRoom(roomId, currentUserId) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val myMember: StateFlow<RoomMember?> = chatRepo.observeMember(roomId, currentUserId, currentUserId)
-        .catch { error ->
-            val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fse == null && error is CancellationException) throw error
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    @Suppress("OPT_IN_USAGE")
+    val myMember: StateFlow<RoomMember?> = connectionRetry.flatMapLatest {
+        chatRepo.observeMember(roomId, currentUserId, currentUserId)
+            .catch { error ->
+                val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                if (fse == null && error is CancellationException) throw error
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     @Suppress("OPT_IN_USAGE")
     val partnerMember: StateFlow<RoomMember?> = roomState.flatMapLatest { state ->
@@ -113,23 +102,42 @@ class ChatViewModel(
             }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val messagesState: StateFlow<UiState<List<ChatMessage>>> = unwrapUiState {
-        chatRepo.observeMessages(roomId, currentUserId)
+    val roomKey: StateFlow<SecretKey?> = partnerMember.map { partner ->
+        val partnerPub = partner?.e2eePublicKey.orEmpty()
+        if (partnerPub.isBlank()) return@map null
+        val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(appContext, currentUserId)
+        E2eeCryptoManager.deriveRoomSecretKey(
+            myUid = currentUserId,
+            myPrivateKey = myIdentity.privateKey,
+            partnerPublicKeyB64 = partnerPub,
+            roomId = roomId
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val safetyFingerprint: StateFlow<String> = partnerMember.map { partner ->
+        val partnerPub = partner?.e2eePublicKey.orEmpty()
+        if (partnerPub.isBlank()) return@map ""
+        val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(appContext, currentUserId)
+        E2eeCryptoManager.computeSafetyFingerprint(myIdentity.publicKeyB64, partnerPub)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+
+    @Suppress("OPT_IN_USAGE")
+    private val rawMessagesState: StateFlow<UiState<List<ChatMessage>>> = connectionRetry.flatMapLatest {
+        unwrapUiState { chatRepo.observeMessages(roomId, currentUserId) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val memoryItems: StateFlow<List<MemoryItem>> = chatRepo.observeMemoryItems(currentUserId)
-        .catch { error ->
-            val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fse == null && error is CancellationException) throw error
+    val messagesState: StateFlow<UiState<List<ChatMessage>>> = combine(
+        rawMessagesState,
+        roomKey
+    ) { state, key ->
+        when (state) {
+            is UiState.Loading -> UiState.Loading
+            is UiState.Error -> state
+            is UiState.Success -> UiState.Success(
+                state.data.map { msg -> decryptMessage(msg, key) }
+            )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val memoryMeta: StateFlow<MemoryMeta> = chatRepo.observeMemoryMeta(currentUserId)
-        .catch { error ->
-            val fse = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-            if (fse == null && error is CancellationException) throw error
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), MemoryMeta())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val localSettings: StateFlow<LocalSettings> = prefsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalSettings())
@@ -179,14 +187,8 @@ class ChatViewModel(
     private val _audioSpeed = MutableStateFlow(1f)
     val audioSpeed: StateFlow<Float> = _audioSpeed.asStateFlow()
 
-    private val _awaySummary = MutableStateFlow(AwaySummaryState())
-    val awaySummary: StateFlow<AwaySummaryState> = _awaySummary.asStateFlow()
-
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
-
-    private val _isLearningMemory = MutableStateFlow(false)
-    val isLearningMemory: StateFlow<Boolean> = _isLearningMemory.asStateFlow()
 
     private val _composerLinkPreview = MutableStateFlow<LinkPreviewData?>(null)
     val composerLinkPreview: StateFlow<LinkPreviewData?> = _composerLinkPreview.asStateFlow()
@@ -203,16 +205,11 @@ class ChatViewModel(
     private var isAppForeground = true
     private var isChatScreenVisible = true
     private var typingJob: Job? = null
-    private var autoReplyJob: Job? = null
-    private var learnSoonJob: Job? = null
     private var recordMeterJob: Job? = null
     private var audioProgressJob: Job? = null
     private var linkFetchJob: Job? = null
     private var dismissedPreviewUrl: String? = null
     private val inflightLinkUrls = mutableSetOf<String>()
-    private var autoReplyInFlight = false
-    private var lastSyncedPublicCard: String? = null
-    private var awayCheckedOnOpen = false
     private var lastPartnerTyping = false
     private val seenMessageIds = mutableSetOf<String>()
     private val cleanedExpiredIds = mutableSetOf<String>()
@@ -220,36 +217,90 @@ class ChatViewModel(
     init {
         viewModelScope.launch {
             prefsRepo.setCachedRoomId(roomId)
+            val acc = myAccountProvider()
+            if (acc != null) {
+                chatRepo.verifyOrRepairDirectRoomMember(roomId, acc)
+            }
             chatRepo.updatePresence(roomId, online = true, typing = false)
+            val settings = prefsRepo.getSnapshot()
+            if (myMember.value?.sendReadReceipts != settings.sendReadReceipts) {
+                chatRepo.updateReadReceiptsSetting(roomId, settings.sendReadReceipts)
+            }
         }
+        observePermissionRecovery()
         observeIncomingSharedLinks()
         observeIncomingNotificationsAndReceipts()
         observePartnerTypingSound()
         startDisappearingCleanupLoop()
-        observeMemoryCardSync()
     }
 
-    private fun observeIncomingSharedLinks() {
+    private fun decryptMessage(msg: ChatMessage, key: SecretKey?): ChatMessage {
+        if (msg.deleted) return msg
+        val type = msg.resolvedType()
+        val decryptedText = if (msg.text.isNotBlank()) {
+            E2eeCryptoManager.decryptText(msg.text, key, roomId)
+        } else ""
+
+        val decryptedPayload = when {
+            msg.mediaPayload.isBlank() -> ""
+            type == MessageType.TEXT -> E2eeCryptoManager.decryptText(msg.mediaPayload, key, roomId)
+            else -> E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, key, roomId)
+        }
+
+        return msg.copy(
+            text = decryptedText,
+            mediaPayload = decryptedPayload
+        )
+    }
+
+    private suspend fun resolveActiveRoomKey(): SecretKey? {
+        roomKey.value?.let { return it }
+        val partnerPub = partnerMember.value?.e2eePublicKey?.takeIf { it.isNotBlank() } ?: run {
+            val room = (roomState.value as? UiState.Success)?.data ?: chatRepo.fetchRoomOnce(roomId)
+            val partnerUid = room?.memberUids?.firstOrNull { it != currentUserId }.orEmpty()
+            if (partnerUid.isBlank()) ""
+            else chatRepo.fetchMemberOnce(roomId, partnerUid)?.e2eePublicKey.orEmpty()
+        }
+        if (partnerPub.isBlank()) return null
+        val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(appContext, currentUserId)
+        return E2eeCryptoManager.deriveRoomSecretKey(currentUserId, myIdentity.privateKey, partnerPub, roomId)
+    }
+
+    private fun observePermissionRecovery() {
         viewModelScope.launch {
-            com.example.data.SharedIntentHandler.incomingSharedText.collect { pending ->
-                if (!pending.isNullOrBlank()) {
-                    com.example.data.SharedIntentHandler.consumeShare()
-                    dismissedPreviewUrl = null
-                    _editingMessage.value = null
-                    _composerText.value = pending
-                    scheduleComposerLinkPreviewFetch(pending, immediate = true)
+            rawMessagesState.collect { state ->
+                if (state is UiState.Error &&
+                    !didAutoRetryPermission &&
+                    state.message.contains("PERMISSION_DENIED", ignoreCase = true)
+                ) {
+                    didAutoRetryPermission = true
+                    delay(350L)
+                    retryConnection()
                 }
             }
         }
     }
 
-    private fun observeMemoryCardSync() {
+    fun retryConnection() {
         viewModelScope.launch {
-            memoryItems.collect { items ->
-                val grouped = items.filter { !it.privateItem }.joinToString("|") { "${it.category}:${it.text}" }
-                if (grouped != lastSyncedPublicCard) {
-                    lastSyncedPublicCard = grouped
-                    chatRepo.syncPublicMemoryCard(roomId, items)
+            val acc = myAccountProvider()
+            if (acc != null) {
+                chatRepo.verifyOrRepairDirectRoomMember(roomId, acc)
+            }
+            connectionRetry.value += 1
+            chatRepo.updatePresence(roomId, online = isAppForeground, typing = false)
+        }
+    }
+
+    private fun observeIncomingSharedLinks() {
+        viewModelScope.launch {
+            SharedIntentHandler.incomingSharedText.collect { pending ->
+                if (!pending.isNullOrBlank()) {
+                    SharedIntentHandler.consumeShare()
+                    dismissedPreviewUrl = null
+                    _editingMessage.value = null
+                    _composerText.value = pending
+                    scheduleComposerLinkPreviewFetch(pending, immediate = true)
                 }
             }
         }
@@ -268,7 +319,6 @@ class ChatViewModel(
                         NotificationHelper.markDispatchedUpTo(maxTs)
                         prefsRepo.updateLastNotifiedClientMs(maxTs)
                     }
-                    checkAwayOnResume(settings.lastActiveEpochMs, list)
                 } else {
                     val freshFromPartner = list.filter { m ->
                         m.id !in seenMessageIds &&
@@ -280,7 +330,7 @@ class ChatViewModel(
 
                     if (freshFromPartner.isNotEmpty()) {
                         val maxFreshTs = freshFromPartner.maxOf { it.clientTimeMs }
-                        if ((!isAppForeground || !isChatScreenVisible) && settings.notificationsEnabled) {
+                        if (!AppVisibilityTracker.isRoomActiveInForeground(roomId) && settings.notificationsEnabled) {
                             NotificationHelper.showIncomingMessagesNotification(
                                 context = appContext,
                                 roomId = roomId,
@@ -291,7 +341,7 @@ class ChatViewModel(
                                 discreet = settings.discreetNotifications
                             )
                         } else {
-                            if (isAppForeground && isChatScreenVisible && settings.chatSoundsEnabled) {
+                            if (AppVisibilityTracker.isRoomActiveInForeground(roomId) && settings.chatSoundsEnabled) {
                                 soundPlayer.playReceived()
                             }
                             NotificationHelper.markDispatchedUpTo(maxFreshTs)
@@ -311,8 +361,7 @@ class ChatViewModel(
             partnerMember.collect { partner ->
                 val typingNow = partner?.typing == true
                 if (typingNow && !lastPartnerTyping &&
-                    isAppForeground &&
-                    isChatScreenVisible &&
+                    AppVisibilityTracker.isRoomActiveInForeground(roomId) &&
                     localSettings.value.chatSoundsEnabled
                 ) {
                     soundPlayer.playPartnerTyping()
@@ -364,7 +413,9 @@ class ChatViewModel(
         val partnerMsgs = messages.filter { it.senderId != currentUserId }
         val latestPartnerTs = partnerMsgs.maxOfOrNull { it.clientTimeMs } ?: return
         val newDelivered = if ((me?.deliveredMs ?: 0L) < latestPartnerTs) latestPartnerTs else null
-        val canRead = isAppForeground && isChatScreenVisible && (me?.sendReadReceipts != false)
+        val canRead = AppVisibilityTracker.isRoomActiveInForeground(roomId) &&
+            localSettings.value.sendReadReceipts &&
+            (me?.sendReadReceipts != false)
         val newRead = if (canRead && (me?.readMs ?: 0L) < latestPartnerTs) latestPartnerTs else null
         if (newDelivered != null || newRead != null) {
             viewModelScope.launch {
@@ -377,17 +428,11 @@ class ChatViewModel(
         isAppForeground = foreground
         AppVisibilityTracker.isAppForeground = foreground
         viewModelScope.launch {
-            chatRepo.updatePresence(roomId, online = foreground, typing = false)
-            if (foreground) {
-                NotificationHelper.cancelChatNotification(appContext)
-                val settings = prefsRepo.getSnapshot()
+            chatRepo.updatePresence(roomId, online = foreground && isChatScreenVisible, typing = false)
+            if (foreground && isChatScreenVisible) {
+                NotificationHelper.cancelChatNotification(appContext, roomId)
                 val list = (messagesState.value as? UiState.Success)?.data.orEmpty()
-                checkAwayOnResume(settings.lastActiveEpochMs, list)
-                prefsRepo.updateLastActiveMs(System.currentTimeMillis())
                 markReceipts(list, myMember.value)
-            } else {
-                prefsRepo.updateLastActiveMs(System.currentTimeMillis())
-                learnMemory(manual = false)
             }
         }
     }
@@ -395,90 +440,15 @@ class ChatViewModel(
     fun onChatVisibilityChanged(visible: Boolean) {
         isChatScreenVisible = visible
         AppVisibilityTracker.isChatScreenVisible = visible
+        AppVisibilityTracker.activeRoomId = if (visible) roomId else null
+        viewModelScope.launch {
+            chatRepo.updatePresence(roomId, online = visible && isAppForeground, typing = false)
+        }
         if (visible && isAppForeground) {
-            NotificationHelper.cancelChatNotification(appContext)
+            NotificationHelper.cancelChatNotification(appContext, roomId)
             val list = (messagesState.value as? UiState.Success)?.data.orEmpty()
             markReceipts(list, myMember.value)
         }
-    }
-
-    private fun checkAwayOnResume(lastActiveMs: Long, messages: List<ChatMessage>) {
-        if (lastActiveMs <= 0L) return
-        val elapsed = System.currentTimeMillis() - lastActiveMs
-        if (elapsed < 120_000L && awayCheckedOnOpen) return
-        if (elapsed < 120_000L) {
-            awayCheckedOnOpen = true
-            return
-        }
-        awayCheckedOnOpen = true
-
-        val missed = messages.filter {
-            it.senderId != currentUserId &&
-                !it.autoReply &&
-                !it.deleted &&
-                currentUserId !in it.hiddenFor &&
-                it.clientTimeMs > lastActiveMs
-        }
-        if (missed.isEmpty()) return
-
-        val urgentCount = missed.count {
-            it.resolvedType() == MessageType.TEXT && NotificationHelper.URGENT_REGEX.containsMatchIn(it.text)
-        }
-        val questionCount = missed.count {
-            it.resolvedType() == MessageType.TEXT &&
-                !NotificationHelper.URGENT_REGEX.containsMatchIn(it.text) &&
-                NotificationHelper.QUESTION_REGEX.containsMatchIn(it.text)
-        }
-        val autoCount = messages.count {
-            it.senderId == currentUserId && it.autoReply && it.clientTimeMs > lastActiveMs
-        }
-
-        _awaySummary.value = AwaySummaryState(
-            visible = true,
-            missedCount = missed.size,
-            urgentCount = urgentCount,
-            questionCount = questionCount,
-            autoRepliedCount = autoCount,
-            missedMessageIds = missed.map { it.id }.toSet()
-        )
-
-        if (myMember.value?.autoReplyAiEnabled == true) {
-            summarizeAwayNow(missed)
-        }
-    }
-
-    fun summarizeAwayNow(explicitMissed: List<ChatMessage>? = null) {
-        val list = explicitMissed ?: run {
-            val ids = _awaySummary.value.missedMessageIds
-            val all = (messagesState.value as? UiState.Success)?.data.orEmpty()
-            all.filter { it.id in ids }
-        }
-        if (list.isEmpty()) return
-        _awaySummary.value = _awaySummary.value.copy(loading = true)
-        viewModelScope.launch {
-            val payload = list.takeLast(15).joinToString("\n") { m ->
-                when (m.resolvedType()) {
-                    MessageType.IMAGE -> "[Photo]"
-                    MessageType.AUDIO -> "[Voice message]"
-                    MessageType.TEXT -> m.text.take(200)
-                }
-            }
-            aiRepo.summarizeAwayMessages(payload)
-                .onSuccess { summary ->
-                    _awaySummary.value = _awaySummary.value.copy(
-                        loading = false,
-                        summaryText = "Topics: $summary"
-                    )
-                }
-                .onFailure { err ->
-                    _awaySummary.value = _awaySummary.value.copy(loading = false)
-                    showToast(err.localizedMessage ?: "Couldn't summarize missed messages")
-                }
-        }
-    }
-
-    fun dismissAwayCard() {
-        _awaySummary.value = _awaySummary.value.copy(visible = false)
     }
 
     fun onComposerChanged(value: String) {
@@ -585,7 +555,12 @@ class ChatViewModel(
             _editingMessage.value = null
             dismissComposerLinkPreview()
             viewModelScope.launch {
-                chatRepo.editMessage(roomId, editing.id, text)
+                val key = resolveActiveRoomKey()
+                if (key == null) {
+                    showToast("Encryption key unavailable — try reconnecting")
+                    return@launch
+                }
+                chatRepo.editEncryptedMessage(roomId, editing.id, text, key)
                     .onSuccess {
                         _aiResults.value = _aiResults.value - editing.id
                     }
@@ -613,6 +588,11 @@ class ChatViewModel(
 
         viewModelScope.launch {
             chatRepo.updatePresence(roomId, online = true, typing = false)
+            val key = resolveActiveRoomKey()
+            if (key == null) {
+                showToast("Waiting for friend's security key…")
+                return@launch
+            }
             val finalPreview = readyPreview ?: if (allowPreview && detectedUrl != null) {
                 withTimeoutOrNull(2800L) {
                     LinkMetadataFetcher.fetchLinkPreview(detectedUrl)
@@ -621,23 +601,22 @@ class ChatViewModel(
                 }
             } else null
 
-            val payload = finalPreview?.toJson()?.take(675_000).orEmpty()
-            chatRepo.sendMessage(
+            val payload = finalPreview?.toJson()?.take(650_000).orEmpty()
+            chatRepo.sendEncryptedMessage(
                 roomId = roomId,
                 memberUids = room.memberUids,
+                roomKey = key,
                 type = MessageType.TEXT,
-                text = text,
-                mediaPayload = payload,
+                plainText = text,
+                plainMediaPayload = payload,
                 mediaDurationMs = computeExpireDurationArg(),
                 replyToId = replyId
             ).onSuccess {
                 if (localSettings.value.chatSoundsEnabled) {
                     soundPlayer.playSent()
                 }
-                queueOfflineAutoReply()
-                scheduleMemoryLearning()
             }.onFailure {
-                showToast(it.localizedMessage ?: "Failed to send message")
+                showToast(it.localizedMessage ?: "Failed to send encrypted message")
             }
         }
     }
@@ -647,21 +626,27 @@ class ChatViewModel(
         if (isChatBlocked(room) || photos.isEmpty()) return
 
         viewModelScope.launch {
+            val key = resolveActiveRoomKey()
+            if (key == null) {
+                showToast("Waiting for friend's security key…")
+                return@launch
+            }
             var sent = 0
             photos.forEachIndexed { idx, photo ->
-                showToast("Sending photo ${idx + 1} of ${photos.size}…")
-                val maxDim = if (photo.isHd) 1600 else 960
-                val maxBytes = if (photo.isHd) 490_000 else 240_000
+                showToast("Encrypting & sending photo ${idx + 1} of ${photos.size}…")
+                val maxDim = if (photo.isHd) 1500 else 960
+                val maxBytes = if (photo.isHd) 440_000 else 230_000
                 val b64 = MediaUtils.compressBitmapToBase64(photo.bitmap, maxDimension = maxDim, maxBytes = maxBytes)
                 if (b64.isNotBlank()) {
                     val replyId = _replyTo.value?.id.orEmpty()
                     val durationArg = if (photo.isViewOnce) VIEW_ONCE_MEDIA_MARKER else computeExpireDurationArg()
-                    chatRepo.sendMessage(
+                    chatRepo.sendEncryptedMessage(
                         roomId = roomId,
                         memberUids = room.memberUids,
+                        roomKey = key,
                         type = MessageType.IMAGE,
-                        text = photo.caption,
-                        mediaPayload = b64,
+                        plainText = photo.caption,
+                        plainMediaPayload = b64,
                         mediaDurationMs = durationArg,
                         replyToId = replyId
                     ).onSuccess {
@@ -676,8 +661,7 @@ class ChatViewModel(
                 if (localSettings.value.chatSoundsEnabled) {
                     soundPlayer.playSent()
                 }
-                showToast(if (photos.size == 1) "Photo sent" else "Sent $sent of ${photos.size} photos")
-                queueOfflineAutoReply()
+                showToast(if (photos.size == 1) "Encrypted photo sent" else "Sent $sent of ${photos.size} photos")
             }
         }
     }
@@ -739,18 +723,23 @@ class ChatViewModel(
         val replyId = _replyTo.value?.id.orEmpty()
         _replyTo.value = null
         viewModelScope.launch {
-            chatRepo.sendMessage(
+            val key = resolveActiveRoomKey()
+            if (key == null) {
+                showToast("Waiting for friend's security key…")
+                return@launch
+            }
+            chatRepo.sendEncryptedMessage(
                 roomId = roomId,
                 memberUids = room.memberUids,
+                roomKey = key,
                 type = MessageType.AUDIO,
-                mediaPayload = b64,
+                plainMediaPayload = b64,
                 mediaDurationMs = durationMs,
                 replyToId = replyId
             ).onSuccess {
                 if (localSettings.value.chatSoundsEnabled) {
                     soundPlayer.playSent()
                 }
-                queueOfflineAutoReply()
             }.onFailure {
                 showToast("Couldn't send voice message")
             }
@@ -785,7 +774,6 @@ class ChatViewModel(
             } else if (playingId != null) {
                 startAudioProgressLoop()
             } else if (wasSame) {
-                // Paused in place; keep progress frozen
                 audioProgressJob?.cancel()
             }
         }
@@ -1012,325 +1000,6 @@ class ChatViewModel(
         _replySuggestions.value = emptyList()
     }
 
-    private fun queueOfflineAutoReply() {
-        autoReplyJob?.cancel()
-        autoReplyJob = viewModelScope.launch {
-            delay(5000L)
-            runOfflineAutoReply()
-        }
-    }
-
-    private suspend fun runOfflineAutoReply() {
-        if (autoReplyInFlight) return
-        val room = (roomState.value as? UiState.Success)?.data ?: return
-        val partner = partnerMember.value ?: return
-        if (!partner.autoReplyEnabled || room.blockedBy.isNotEmpty()) return
-        if (partner.online || partner.lastSeenMs <= 0L) return
-        if (System.currentTimeMillis() - partner.lastSeenMs < 120_000L) return
-
-        val messages = (messagesState.value as? UiState.Success)?.data.orEmpty()
-        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-        val partnerAutoMsgs = messages.filter { it.autoReply && it.senderId == partner.userId }
-        val todayAutoCount = partnerAutoMsgs.count {
-            SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(it.clientTimeMs)) == today
-        }
-        if (todayAutoCount >= 20) return
-
-        val recentFixedSent = partnerAutoMsgs.any {
-            it.clientTimeMs > partner.lastSeenMs && System.currentTimeMillis() - it.clientTimeMs < 1_800_000L
-        }
-        if (recentFixedSent && !partner.autoReplyAiEnabled) return
-
-        autoReplyInFlight = true
-        try {
-            val statusNote = partner.autoReplyText.ifBlank { DEFAULT_AUTO_REPLY_TEXT }
-            var aiAnswer: String? = null
-            if (partner.autoReplyAiEnabled) {
-                val latestFromMe = messages
-                    .filter { it.senderId == currentUserId && !it.deleted && it.clientTimeMs > partner.lastSeenMs }
-                    .takeLast(3)
-                    .mapNotNull { m ->
-                        when (m.resolvedType()) {
-                            MessageType.TEXT -> m.text
-                            MessageType.IMAGE -> "[sent a photo]"
-                            MessageType.AUDIO -> _aiResults.value[m.id]?.let { "[voice message] $it" }
-                                ?: "[sent a voice message]"
-                        }
-                    }
-                    .joinToString("\n")
-
-                if (latestFromMe.isNotBlank()) {
-                    val history = messages
-                        .filter { it.resolvedType() == MessageType.TEXT && !it.deleted && partner.userId !in it.hiddenFor }
-                        .takeLast(20)
-                        .joinToString("\n") { m ->
-                            val who = when {
-                                m.autoReply -> "MewChat AI: "
-                                m.senderId == currentUserId -> "Friend: "
-                                else -> "${partner.displayName}: "
-                            }
-                            "$who${m.text.take(300)}"
-                        }
-                    aiAnswer = aiRepo.generateAutoReply(
-                        ownerName = partner.displayName.ifBlank { "Friend" },
-                        statusNote = statusNote,
-                        publicCard = partner.publicMemoryCard,
-                        recentHistory = history,
-                        latestFromFriend = latestFromMe
-                    ).getOrNull()
-                }
-            }
-
-            val combined = listOfNotNull(
-                if (recentFixedSent) null else statusNote,
-                aiAnswer?.takeIf { it.isNotBlank() }
-            ).joinToString("\n\n")
-
-            if (combined.isNotBlank()) {
-                chatRepo.sendMessage(
-                    roomId = roomId,
-                    memberUids = room.memberUids,
-                    type = MessageType.TEXT,
-                    text = combined,
-                    autoReplySenderId = partner.userId
-                )
-            }
-        } finally {
-            autoReplyInFlight = false
-        }
-    }
-
-    private fun scheduleMemoryLearning() {
-        learnSoonJob?.cancel()
-        learnSoonJob = viewModelScope.launch {
-            delay(60_000L)
-            learnMemory(manual = false)
-        }
-    }
-
-    fun learnMemory(manual: Boolean) {
-        if (_isLearningMemory.value) return
-        val meta = memoryMeta.value
-        if (!manual && !meta.learnEnabled) return
-        val all = (messagesState.value as? UiState.Success)?.data.orEmpty()
-        val ownNew = all.filter {
-            it.senderId == currentUserId &&
-                !it.autoReply &&
-                it.resolvedType() == MessageType.TEXT &&
-                !it.deleted &&
-                it.clientTimeMs > meta.lastLearnedEpochMs
-        }
-        if (ownNew.isEmpty()) {
-            if (manual) showToast("No new messages to learn from yet")
-            return
-        }
-        if (!manual && (ownNew.size < 8 || System.currentTimeMillis() - meta.lastRunEpochMs < 900_000L)) {
-            return
-        }
-
-        _isLearningMemory.value = true
-        val latestTs = ownNew.maxOf { it.clientTimeMs }
-        viewModelScope.launch {
-            try {
-                val contextLog = all
-                    .filter { it.resolvedType() == MessageType.TEXT && !it.deleted && !it.autoReply }
-                    .filter { it.clientTimeMs > meta.lastLearnedEpochMs - 3_600_000L }
-                    .takeLast(if (meta.lastLearnedEpochMs > 0L) 60 else 120)
-                    .joinToString("\n") { m ->
-                        val who = if (m.senderId == currentUserId) "ME: " else "OTHER: "
-                        who + m.text.take(300)
-                    }
-
-                val currentItems = memoryItems.value
-                aiRepo.learnDigitalProfile(currentItems, contextLog)
-                    .onSuccess { delta ->
-                        var count = currentItems.size
-                        var changes = 0
-                        delta.add.forEach { entry ->
-                            if (count < 80 && currentItems.none { it.text == entry.text }) {
-                                chatRepo.addMemoryItem(entry.category, entry.text, createdBy = "AI")
-                                count++
-                                changes++
-                            }
-                        }
-                        delta.update.forEach { upd ->
-                            val target = currentItems.firstOrNull { it.id == upd.id }
-                            if (target != null && target.createdBy != "USER") {
-                                chatRepo.updateMemoryItem(upd.id, upd.text)
-                                changes++
-                            }
-                        }
-                        delta.removeIds.forEach { id ->
-                            val target = currentItems.firstOrNull { it.id == id }
-                            if (target != null && target.createdBy != "USER") {
-                                chatRepo.deleteMemoryItem(id)
-                                changes++
-                            }
-                        }
-                        chatRepo.updateMemoryMeta(
-                            learnEnabled = meta.learnEnabled,
-                            lastLearnedMs = latestTs,
-                            lastRunMs = System.currentTimeMillis()
-                        )
-                        if (manual) {
-                            showToast(
-                                if (changes > 0) "Digital profile updated ($changes changes)"
-                                else "Nothing new found to add"
-                            )
-                        }
-                    }
-                    .onFailure {
-                        if (manual) showToast(it.localizedMessage ?: "MewChat AI couldn't update your profile")
-                    }
-            } finally {
-                _isLearningMemory.value = false
-            }
-        }
-    }
-
-    fun addManualMemory(category: String, text: String) {
-        viewModelScope.launch {
-            chatRepo.addMemoryItem(category, text, createdBy = "USER")
-                .onFailure { showToast(it.localizedMessage ?: "Couldn't add item") }
-        }
-    }
-
-    fun editMemory(itemId: String, text: String) {
-        viewModelScope.launch {
-            chatRepo.updateMemoryItem(itemId, text)
-                .onFailure { showToast("Couldn't edit item") }
-        }
-    }
-
-    fun toggleMemoryPrivacy(item: MemoryItem) {
-        viewModelScope.launch {
-            chatRepo.toggleMemoryPrivacy(item)
-        }
-    }
-
-    fun deleteMemory(itemId: String) {
-        viewModelScope.launch {
-            chatRepo.deleteMemoryItem(itemId)
-        }
-    }
-
-    fun setMemoryLearnEnabled(enabled: Boolean) {
-        val meta = memoryMeta.value
-        viewModelScope.launch {
-            chatRepo.updateMemoryMeta(enabled, meta.lastLearnedEpochMs, meta.lastRunEpochMs)
-        }
-    }
-
-    fun saveProfile(displayName: String, phoneLabel: String, avatarUri: Uri? = null) {
-        viewModelScope.launch {
-            val avatarB64 = if (avatarUri != null) {
-                showToast("Updating photo…")
-                MediaUtils.compressUriToBase64(appContext, avatarUri, maxDimension = 256, maxBytes = 75_000)
-            } else null
-            chatRepo.updateProfile(roomId, displayName, phoneLabel, avatarB64)
-                .onSuccess { showToast(if (avatarUri != null) "Photo updated" else "Profile saved") }
-                .onFailure { showToast(it.localizedMessage ?: "Couldn't save profile") }
-        }
-    }
-
-    fun saveProfileBitmap(displayName: String, phoneLabel: String, bitmap: Bitmap) {
-        viewModelScope.launch {
-            showToast("Updating photo…")
-            val avatarB64 = MediaUtils.compressBitmapToBase64(bitmap, maxDimension = 256, maxBytes = 75_000)
-            chatRepo.updateProfile(roomId, displayName, phoneLabel, avatarB64)
-                .onSuccess { showToast("Profile photo updated") }
-                .onFailure { showToast(it.localizedMessage ?: "Couldn't update photo") }
-        }
-    }
-
-    fun updateReadReceipts(enabled: Boolean) {
-        viewModelScope.launch {
-            chatRepo.updateReadReceiptsSetting(roomId, enabled)
-                .onSuccess { showToast(if (enabled) "Read receipts on" else "Read receipts off") }
-                .onFailure { showToast("Couldn't update read receipts") }
-        }
-    }
-
-    fun updateAutoReply(enabled: Boolean, aiEnabled: Boolean, text: String, notice: String? = null) {
-        viewModelScope.launch {
-            chatRepo.updateAutoReplySettings(roomId, enabled, aiEnabled, text)
-                .onSuccess { if (!notice.isNullOrBlank()) showToast(notice) }
-                .onFailure { showToast("Couldn't update auto-reply") }
-        }
-    }
-
-    fun setAppTheme(theme: AppThemeStyle) {
-        viewModelScope.launch {
-            prefsRepo.setAppTheme(theme)
-            showToast("Theme changed to ${theme.label}")
-        }
-    }
-
-    fun setNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setNotificationsEnabled(enabled)
-            MewListenerService.syncState(appContext, enabled && localSettings.value.instantNotifications)
-            showToast(if (enabled) "Notifications turned on" else "Notifications turned off")
-        }
-    }
-
-    fun setInstantNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setInstantNotifications(enabled)
-            MewListenerService.syncState(appContext, enabled && localSettings.value.notificationsEnabled)
-            showToast(if (enabled) "Always-On Instant Alerts enabled" else "Always-On Instant Alerts disabled")
-        }
-    }
-
-    fun setDiscreetNotifications(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setDiscreetNotifications(enabled)
-            showToast(if (enabled) "Discreet preview on" else "Discreet preview off")
-        }
-    }
-
-    fun setBiometricLockEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setBiometricLockEnabled(enabled)
-            showToast(if (enabled) "Biometric unlock enabled" else "Biometric unlock disabled")
-        }
-    }
-
-    fun setChatSoundsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setChatSoundsEnabled(enabled)
-            if (enabled) {
-                soundPlayer.playSent()
-            }
-            showToast(if (enabled) "Chat sounds on" else "Chat sounds off")
-        }
-    }
-
-    fun setDisappearingTimer(timer: DisappearingTimer) {
-        viewModelScope.launch {
-            prefsRepo.setDisappearingTimer(timer)
-            showToast(
-                if (timer == DisappearingTimer.OFF) "Disappearing messages turned off"
-                else "New messages will disappear after ${timer.label}"
-            )
-        }
-    }
-
-    fun disableAppLock() {
-        viewModelScope.launch {
-            prefsRepo.clearPin()
-            showToast("App lock turned off")
-        }
-    }
-
-    fun leaveRoom() {
-        viewModelScope.launch {
-            chatRepo.updatePresence(roomId, online = false, typing = false)
-            prefsRepo.setCachedRoomId("")
-            chatRepo.leaveRoom()
-        }
-    }
-
     suspend fun savePhotoOnceWithFeedback(base64: String): String {
         val photoKey = prefsRepo.photoKeyFor(base64)
         val snapshot = prefsRepo.getSnapshot()
@@ -1358,6 +1027,10 @@ class ChatViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        if (AppVisibilityTracker.activeRoomId == roomId) {
+            AppVisibilityTracker.isChatScreenVisible = false
+            AppVisibilityTracker.activeRoomId = null
+        }
         recordMeterJob?.cancel()
         audioProgressJob?.cancel()
         voiceRecorder.stopAndDiscard()

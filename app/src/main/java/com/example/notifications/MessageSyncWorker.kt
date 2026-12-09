@@ -8,8 +8,10 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.crypto.E2eeCryptoManager
 import com.example.data.ChatRepository
 import com.example.data.LocalPreferencesRepository
+import com.example.data.MessageType
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import java.util.concurrent.TimeUnit
@@ -25,37 +27,59 @@ class MessageSyncWorker(
         val prefsRepo = LocalPreferencesRepository(applicationContext)
         val settings = prefsRepo.getSnapshot()
 
-        if (!settings.notificationsEnabled || settings.cachedRoomId.isBlank()) {
+        if (!settings.notificationsEnabled) {
             return Result.success()
         }
 
         val chatRepo = ChatRepository(applicationContext)
-        val room = chatRepo.fetchRoomOnce(settings.cachedRoomId) ?: return Result.success()
-        if (uid !in room.memberUids) return Result.success()
+        val rooms = chatRepo.fetchUserRoomsOnce(uid)
+        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(applicationContext, uid)
+        var maxDispatchedTs = settings.lastNotifiedClientMs
 
-        val partnerUid = room.memberUids.firstOrNull { it != uid } ?: return Result.success()
-        val messages = chatRepo.fetchRecentPartnerMessagesOnce(room.id, uid)
-        val unseen = messages.filter { msg ->
-            msg.senderId == partnerUid &&
-                !msg.deleted &&
-                uid !in msg.hiddenFor &&
-                msg.clientTimeMs > settings.lastNotifiedClientMs
+        for (room in rooms) {
+            if (room.lastMessageTimeMs <= settings.lastNotifiedClientMs) continue
+            if (room.lastMessageSenderId == uid) continue
+            val partnerUid = room.memberUids.firstOrNull { it != uid } ?: continue
+            val partner = chatRepo.fetchMemberOnce(room.id, partnerUid) ?: continue
+            val me = chatRepo.fetchMemberOnce(room.id, uid)
+
+            val roomKey = if (myIdentity != null && partner.e2eePublicKey.isNotBlank()) {
+                E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, room.id)
+            } else null
+
+            val messages = chatRepo.fetchRecentMessagesOnce(room.id, uid)
+            val unseen = messages.filter { msg ->
+                msg.senderId == partnerUid &&
+                    !msg.deleted &&
+                    uid !in msg.hiddenFor &&
+                    msg.clientTimeMs > settings.lastNotifiedClientMs
+            }.map { msg ->
+                val decText = E2eeCryptoManager.decryptText(msg.text, roomKey, room.id)
+                val decMedia = when (msg.resolvedType()) {
+                    MessageType.IMAGE, MessageType.AUDIO ->
+                        E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, room.id)
+                    MessageType.TEXT -> ""
+                }
+                msg.copy(text = decText, mediaPayload = decMedia)
+            }
+
+            if (unseen.isNotEmpty()) {
+                NotificationHelper.showIncomingMessagesNotification(
+                    context = applicationContext,
+                    roomId = room.id,
+                    myName = me?.displayName ?: "Me",
+                    partnerName = partner.displayName.ifBlank { partner.phoneLabel.ifBlank { "Friend" } },
+                    partnerAvatarBase64 = partner.avatarBase64,
+                    messages = unseen,
+                    discreet = settings.discreetNotifications
+                )
+                val roomMax = unseen.maxOf { it.clientTimeMs }
+                if (roomMax > maxDispatchedTs) maxDispatchedTs = roomMax
+            }
         }
 
-        if (unseen.isNotEmpty()) {
-            val partner = chatRepo.fetchMemberOnce(room.id, partnerUid)
-            val me = chatRepo.fetchMemberOnce(room.id, uid)
-            NotificationHelper.showIncomingMessagesNotification(
-                context = applicationContext,
-                roomId = room.id,
-                myName = me?.displayName ?: "Me",
-                partnerName = partner?.displayName ?: "Friend",
-                partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
-                messages = unseen,
-                discreet = settings.discreetNotifications
-            )
-            val maxTs = unseen.maxOf { it.clientTimeMs }
-            prefsRepo.updateLastNotifiedClientMs(maxTs)
+        if (maxDispatchedTs > settings.lastNotifiedClientMs) {
+            prefsRepo.updateLastNotifiedClientMs(maxDispatchedTs)
         }
 
         return Result.success()

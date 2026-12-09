@@ -12,12 +12,10 @@ const ALICE = "alice_uid_1";
 const BOB = "bob_uid_2";
 const EVE = "eve_intruder_3";
 const PHONE_1 = "+8801708789802";
+const KEY_1 = "8801708789802";
 const PHONE_2 = "+8801703272675";
-const EMAIL_1 = "8801708789802@mewchat.app";
-const EMAIL_2 = "8801703272675@mewchat.app";
-const EMAIL_OTHER = "8801999999999@mewchat.app";
-const PHONE_OTHER = "+8801999999999";
-const ROOM_ID = "mew_pair_8801703272675_8801708789802";
+const KEY_2 = "8801703272675";
+const ROOM_ID = "dm_alice_uid_1_bob_uid_2";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -44,6 +42,51 @@ beforeEach(async () => {
   if (testEnv) await testEnv.clearFirestore();
 });
 
+function baseUser(uid, name, phone, phoneKey) {
+  const now = ts();
+  return {
+    userId: uid,
+    displayName: name,
+    phoneNumber: phone,
+    phoneKey,
+    avatarBase64: "",
+    e2eePublicKey: `PUB_${uid}`,
+    encryptedPrivateKey: `PKW1:salt:iv:cipher_${uid}`,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function baseDirectory(uid, name, phone, phoneKey) {
+  const now = ts();
+  return {
+    userId: uid,
+    phoneKey,
+    phoneNumber: phone,
+    displayName: name,
+    avatarBase64: "",
+    e2eePublicKey: `PUB_${uid}`,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function baseRoom(creatorId, members) {
+  const now = ts();
+  return {
+    creatorId,
+    memberUids: members,
+    pinnedMessageId: "",
+    blockedBy: [],
+    lastMessageCipher: "",
+    lastMessageType: "",
+    lastMessageSenderId: "",
+    lastMessageTimeMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 function baseMember(uid, name, phone) {
   const now = ts();
   return {
@@ -51,29 +94,26 @@ function baseMember(uid, name, phone) {
     displayName: name,
     phoneLabel: phone,
     avatarBase64: "",
+    e2eePublicKey: `PUB_${uid}`,
     online: true,
     typing: false,
     lastSeenMs: Date.now(),
     deliveredMs: 0,
     readMs: 0,
     sendReadReceipts: true,
-    autoReplyEnabled: false,
-    autoReplyAiEnabled: false,
-    autoReplyText: "আমি এখন অনলাইনে নেই, ফিরে এসে উত্তর দেব।",
-    publicMemoryCard: "",
     createdAt: now,
     updatedAt: now,
   };
 }
 
-function baseMessage(authorUid, senderId, members, text = "Kemon acho?") {
+function baseEncryptedMessage(senderId, members, cipherText = "E2EE:v1:abc123cipher==") {
   const now = ts();
   return {
-    authorUid,
+    authorUid: senderId,
     senderId,
     memberUids: members,
     type: "TEXT",
-    text,
+    text: cipherText,
     mediaPayload: "",
     mediaDurationMs: 0,
     replyToId: "",
@@ -82,172 +122,108 @@ function baseMessage(authorUid, senderId, members, text = "Kemon acho?") {
     hiddenFor: [],
     deleted: false,
     edited: false,
-    autoReply: authorUid !== senderId,
     clientTimeMs: Date.now(),
     createdAt: now,
     updatedAt: now,
   };
 }
 
-test("Unauthenticated and non-allowlisted phone/email users cannot read or write", async () => {
+test("Unauthenticated users cannot access users, phoneDirectory, or rooms", async () => {
   const unauth = testEnv.unauthenticatedContext().firestore();
-  const evePhoneDb = testEnv.authenticatedContext(EVE, { phone_number: PHONE_OTHER }).firestore();
-  const eveEmailDb = testEnv.authenticatedContext(EVE, { email: EMAIL_OTHER }).firestore();
-  const googleOnlyDb = testEnv.authenticatedContext(EVE, { email: "random@gmail.com" }).firestore();
-
   await assertFails(unauth.collection("users").doc(ALICE).get());
+  await assertFails(unauth.collection("phoneDirectory").doc(KEY_1).get());
   await assertFails(unauth.collection("rooms").doc(ROOM_ID).get());
-  await assertFails(
-    evePhoneDb.collection("users").doc(EVE).set({
-      userId: EVE,
-      displayName: "Eve",
-      phoneLabel: PHONE_OTHER,
-      activeRoomId: ROOM_ID,
-      createdAt: ts(),
-      updatedAt: ts(),
-    })
-  );
-  await assertFails(
-    eveEmailDb.collection("users").doc(EVE).set({
-      userId: EVE,
-      displayName: "Eve",
-      phoneLabel: PHONE_OTHER,
-      activeRoomId: ROOM_ID,
-      createdAt: ts(),
-      updatedAt: ts(),
-    })
-  );
-  await assertFails(
-    googleOnlyDb.collection("rooms").doc(ROOM_ID).set({
-      creatorId: EVE,
-      memberUids: [EVE],
-      pinnedMessageId: "",
-      blockedBy: [],
-      createdAt: ts(),
-      updatedAt: ts(),
-    })
-  );
 });
 
-test("User account & private memory isolation for allowed email-mapped phone", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE, { email: EMAIL_1 }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB, { email: EMAIL_2 }).firestore();
-  const now = ts();
+test("Multi-user registration, phoneDirectory exact lookup vs anti-scraping list, and legacy memory removal", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE).set({
-      userId: ALICE,
-      displayName: "Alice",
-      phoneLabel: PHONE_1,
-      activeRoomId: ROOM_ID,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(aliceDb.collection("phoneDirectory").doc(KEY_1).set(baseDirectory(ALICE, "Alice", PHONE_1, KEY_1)));
 
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE).update({
-      isAdmin: true,
-      updatedAt: ts(),
-    })
-  );
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
+  await assertSucceeds(bobDb.collection("phoneDirectory").doc(KEY_2).set(baseDirectory(BOB, "Bob", PHONE_2, KEY_2)));
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE).collection("memoryItems").doc("mem1").set({
-      category: "like",
-      text: "চা খেতে ভালোবাসে",
-      createdBy: "AI",
-      privateItem: false,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
+  // Bob can look up Alice's exact phoneKey, but CANNOT list/scrape the directory
+  await assertSucceeds(bobDb.collection("phoneDirectory").doc(KEY_1).get());
+  await assertFails(bobDb.collection("phoneDirectory").get());
 
-  await assertFails(bobDb.collection("users").doc(ALICE).collection("memoryItems").get());
-  await assertFails(bobDb.collection("users").doc(ALICE).collection("memoryItems").doc("mem1").get());
+  // Bob cannot overwrite Alice's directory entry or user doc
+  await assertFails(bobDb.collection("phoneDirectory").doc(KEY_1).update({ displayName: "Hacked", updatedAt: ts() }));
+  await assertFails(bobDb.collection("users").doc(ALICE).get());
+
+  // Privilege escalation blocked
+  await assertFails(aliceDb.collection("users").doc(ALICE).update({ isAdmin: true, updatedAt: ts() }));
+
+  // Removed memory subcollection is denied
+  await assertFails(aliceDb.collection("users").doc(ALICE).collection("memoryItems").doc("m1").set({ text: "x" }));
 });
 
-test("Auto-paired fixed room, pre-join messages, reactions, edits, and auto-reply", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE, { email: EMAIL_1 }).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB, { email: EMAIL_2 }).firestore();
-  const eveDb = testEnv.authenticatedContext(EVE, { email: EMAIL_OTHER }).firestore();
-  const now = ts();
+test("1-to-1 E2EE DM room creation, filtered queries, participant isolation, and message edits/reactions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
 
-  // Random room IDs are rejected; only the fixed 2-person room is allowed
-  await assertFails(
-    aliceDb.collection("rooms").doc("RANDOM1").set({
-      creatorId: ALICE,
-      memberUids: [ALICE],
-      pinnedMessageId: "",
-      blockedBy: [],
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
 
-  // Alice checks fixed room existence before creating it (matches Kotlin ensureFixedPairRoom flow)
-  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).get());
-  await assertFails(aliceDb.collection("rooms").doc("RANDOM1").get());
+  // Cannot create room with non-existent user
+  await assertFails(aliceDb.collection("rooms").doc("dm_fake").set(baseRoom(ALICE, [ALICE, "ghost_uid"])));
 
-  // Alice signs up first, creates fixed room, and sends a message before Bob joins
+  // Alice creates DM room with Bob and writes both member profiles (keys)
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).set(baseRoom(ALICE, [ALICE, BOB])));
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).collection("members").doc(ALICE).set(baseMember(ALICE, "Alice", PHONE_1)));
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).collection("members").doc(BOB).set(baseMember(BOB, "Bob", PHONE_2)));
+
+  // Filtered list query for rooms & messages succeeds for members
+  await assertSucceeds(aliceDb.collection("rooms").where("memberUids", "array-contains", ALICE).get());
+  await assertSucceeds(bobDb.collection("rooms").where("memberUids", "array-contains", BOB).get());
+
+  // Send encrypted message
+  const msgRef = aliceDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_1");
+  await assertSucceeds(msgRef.set(baseEncryptedMessage(ALICE, [ALICE, BOB])));
+
+  // Update room lastMessageCipher preview
   await assertSucceeds(
-    aliceDb.collection("rooms").doc(ROOM_ID).set({
-      creatorId: ALICE,
-      memberUids: [ALICE],
-      pinnedMessageId: "",
-      blockedBy: [],
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-  await assertSucceeds(
-    aliceDb.collection("rooms").doc(ROOM_ID).collection("members").doc(ALICE).set(baseMember(ALICE, "Alice", PHONE_1))
-  );
-  const earlyMsgRef = aliceDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_early");
-  await assertSucceeds(earlyMsgRef.set(baseMessage(ALICE, ALICE, [ALICE], "Waiting for you!")));
-
-  // Bob signs up later and automatically joins the fixed room
-  await assertSucceeds(
-    bobDb.collection("rooms").doc(ROOM_ID).update({
-      memberUids: [ALICE, BOB],
+    aliceDb.collection("rooms").doc(ROOM_ID).update({
+      lastMessageCipher: "E2EE:v1:preview==",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE,
+      lastMessageTimeMs: Date.now(),
       updatedAt: ts(),
     })
   );
-  await assertSucceeds(
-    bobDb.collection("rooms").doc(ROOM_ID).collection("members").doc(BOB).set(baseMember(BOB, "Bob", PHONE_2))
-  );
 
-  // Bob can list all room messages (including the one Alice sent before Bob signed up)
-  await assertSucceeds(bobDb.collection("rooms").doc(ROOM_ID).collection("messages").get());
+  // Filtered messages query succeeds for Bob; Eve is denied (both filtered and unfiltered)
+  await assertSucceeds(bobDb.collection("rooms").doc(ROOM_ID).collection("messages").where("memberUids", "array-contains", BOB).get());
   await assertFails(eveDb.collection("rooms").doc(ROOM_ID).collection("messages").get());
+  await assertFails(eveDb.collection("rooms").doc(ROOM_ID).collection("messages").where("memberUids", "array-contains", EVE).get());
+  await assertFails(eveDb.collection("rooms").doc(ROOM_ID).get());
 
-  // Bob reacts to Alice's message, cannot edit text
+  // Bob reacts, cannot tamper with Alice's ciphertext, cannot spoof Alice as sender
   await assertSucceeds(
-    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_early").update({
+    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_1").update({
       reactions: { [BOB]: "❤️" },
       updatedAt: ts(),
     })
   );
   await assertFails(
-    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_early").update({
+    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_1").update({
       text: "Tampered",
       updatedAt: ts(),
     })
   );
+  await assertFails(
+    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_spoof").set(baseEncryptedMessage(ALICE, [ALICE, BOB]))
+  );
 
-  // Alice edits own message
+  // Alice edits own encrypted message
   await assertSucceeds(
-    earlyMsgRef.update({
-      text: "Hello best friend!",
+    msgRef.update({
+      text: "E2EE:v1:updatedCipher==",
       edited: true,
       updatedAt: ts(),
     })
-  );
-
-  // Alice writes auto-reply on behalf of offline Bob
-  await assertSucceeds(
-    aliceDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("msg_auto").set(
-      baseMessage(ALICE, BOB, [ALICE, BOB], "আমি এখন অনলাইনে নেই, ফিরে এসে উত্তর দেব।")
-    )
   );
 });

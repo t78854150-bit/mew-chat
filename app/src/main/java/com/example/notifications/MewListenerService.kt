@@ -13,11 +13,11 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.data.ChatMessage
+import com.example.crypto.E2eeCryptoManager
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.LocalPreferencesRepository
-import com.example.data.RoomMember
+import com.example.data.MessageType
 import com.example.data.authStateFlow
 import com.example.firebase.ensureFirebaseInitialized
 import com.google.firebase.Firebase
@@ -38,7 +38,7 @@ class MewListenerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var observeJob: Job? = null
-    private val seenMessageIds = mutableSetOf<String>()
+    private val lastRoomTimestamp = mutableMapOf<String, Long>()
     private var seededInitial = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -110,87 +110,102 @@ class MewListenerService : Service() {
                 settings to user
             }.flatMapLatest { (settings, user) ->
                 val uid = user?.uid
-                if (uid == null ||
-                    !settings.notificationsEnabled ||
-                    !settings.instantNotifications ||
-                    settings.cachedRoomId.isBlank()
-                ) {
+                if (uid == null || !settings.notificationsEnabled || !settings.instantNotifications) {
                     flowOf(null)
                 } else {
-                    val roomId = settings.cachedRoomId
-                    combine(
-                        chatRepo.observeRoom(roomId, uid).catch { emit(null) },
-                        chatRepo.observeMessages(roomId, uid).catch { emit(emptyList()) },
-                        chatRepo.observeMember(roomId, uid, uid).catch { emit(null) }
-                    ) { room, messages, me ->
-                        ServiceSnapshot(
-                            uid = uid,
-                            roomId = roomId,
-                            room = room,
-                            messages = messages,
-                            me = me
-                        )
-                    }
+                    chatRepo.observeUserRooms(uid)
+                        .catch { emit(emptyList()) }
+                        .combine(flowOf(uid)) { rooms, u ->
+                            ServiceRoomsSnapshot(u, rooms)
+                        }
                 }
             }.collect { snapshot ->
                 if (snapshot == null) {
                     stopSelf()
                     return@collect
                 }
-                val room = snapshot.room ?: return@collect
-                if (snapshot.uid !in room.memberUids) return@collect
-                val partnerUid = room.memberUids.firstOrNull { it != snapshot.uid } ?: return@collect
-
-                val messages = snapshot.messages
-                val latestAnyTs = messages.maxOfOrNull { it.clientTimeMs } ?: 0L
+                val uid = snapshot.uid
+                val rooms = snapshot.rooms
                 val settings = prefsRepo.getSnapshot()
 
                 if (!seededInitial) {
                     seededInitial = true
-                    seenMessageIds.addAll(messages.map { it.id })
-                    if (settings.lastNotifiedClientMs == 0L && latestAnyTs > 0L) {
-                        prefsRepo.updateLastNotifiedClientMs(latestAnyTs)
+                    rooms.forEach { r ->
+                        if (r.lastMessageTimeMs > 0L) {
+                            lastRoomTimestamp[r.id] = r.lastMessageTimeMs
+                        }
+                    }
+                    val maxTs = rooms.maxOfOrNull { it.lastMessageTimeMs } ?: 0L
+                    if (settings.lastNotifiedClientMs == 0L && maxTs > 0L) {
+                        prefsRepo.updateLastNotifiedClientMs(maxTs)
                         return@collect
                     }
                 }
 
-                val unseen = messages.filter { msg ->
-                    msg.senderId == partnerUid &&
-                        !msg.deleted &&
-                        snapshot.uid !in msg.hiddenFor &&
-                        msg.clientTimeMs > settings.lastNotifiedClientMs &&
-                        (msg.id !in seenMessageIds || settings.lastNotifiedClientMs > 0L)
+                val updatedRooms = rooms.filter { room ->
+                    val prevSeen = lastRoomTimestamp[room.id] ?: 0L
+                    room.lastMessageTimeMs > settings.lastNotifiedClientMs &&
+                        room.lastMessageTimeMs > prevSeen &&
+                        room.lastMessageSenderId.isNotBlank() &&
+                        room.lastMessageSenderId != uid
                 }
-                seenMessageIds.addAll(messages.map { it.id })
 
-                if (unseen.isNotEmpty()) {
-                    val maxTs = unseen.maxOf { it.clientTimeMs }
-                    if (!AppVisibilityTracker.isChatActiveInForeground() && settings.notificationsEnabled) {
-                        val partner = chatRepo.fetchMemberOnce(snapshot.roomId, partnerUid)
-                        NotificationHelper.showIncomingMessagesNotification(
-                            context = applicationContext,
-                            roomId = snapshot.roomId,
-                            myName = snapshot.me?.displayName ?: "Me",
-                            partnerName = partner?.displayName ?: "Friend",
-                            partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
-                            messages = unseen,
-                            discreet = settings.discreetNotifications
-                        )
-                    } else {
-                        NotificationHelper.markDispatchedUpTo(maxTs)
+                rooms.forEach { r ->
+                    if (r.lastMessageTimeMs > (lastRoomTimestamp[r.id] ?: 0L)) {
+                        lastRoomTimestamp[r.id] = r.lastMessageTimeMs
                     }
-                    prefsRepo.updateLastNotifiedClientMs(maxTs)
+                }
+
+                updatedRooms.forEach { room ->
+                    val partnerUid = room.memberUids.firstOrNull { it != uid } ?: return@forEach
+                    val partner = chatRepo.fetchMemberOnce(room.id, partnerUid) ?: return@forEach
+                    val me = chatRepo.fetchMemberOnce(room.id, uid)
+                    val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(applicationContext, uid)
+                    val roomKey = if (myIdentity != null && partner.e2eePublicKey.isNotBlank()) {
+                        E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, room.id)
+                    } else null
+
+                    val rawMessages = chatRepo.fetchRecentMessagesOnce(room.id, uid)
+                    val unseen = rawMessages.filter { msg ->
+                        msg.senderId == partnerUid &&
+                            !msg.deleted &&
+                            uid !in msg.hiddenFor &&
+                            msg.clientTimeMs > settings.lastNotifiedClientMs
+                    }.map { msg ->
+                        val decText = E2eeCryptoManager.decryptText(msg.text, roomKey, room.id)
+                        val decMedia = when (msg.resolvedType()) {
+                            MessageType.IMAGE, MessageType.AUDIO ->
+                                E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, room.id)
+                            MessageType.TEXT -> ""
+                        }
+                        msg.copy(text = decText, mediaPayload = decMedia)
+                    }
+
+                    if (unseen.isNotEmpty()) {
+                        val maxTs = unseen.maxOf { it.clientTimeMs }
+                        if (!AppVisibilityTracker.isRoomActiveInForeground(room.id) && settings.notificationsEnabled) {
+                            NotificationHelper.showIncomingMessagesNotification(
+                                context = applicationContext,
+                                roomId = room.id,
+                                myName = me?.displayName ?: "Me",
+                                partnerName = partner.displayName.ifBlank { partner.phoneLabel.ifBlank { "Friend" } },
+                                partnerAvatarBase64 = partner.avatarBase64,
+                                messages = unseen,
+                                discreet = settings.discreetNotifications
+                            )
+                        } else {
+                            NotificationHelper.markDispatchedUpTo(maxTs)
+                        }
+                        prefsRepo.updateLastNotifiedClientMs(maxTs)
+                    }
                 }
             }
         }
     }
 
-    private data class ServiceSnapshot(
+    private data class ServiceRoomsSnapshot(
         val uid: String,
-        val roomId: String,
-        val room: ChatRoom?,
-        val messages: List<ChatMessage>,
-        val me: RoomMember?
+        val rooms: List<ChatRoom>
     )
 
     companion object {

@@ -1,5 +1,6 @@
 package com.example.ui.navigation
 
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -36,31 +38,37 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.R
 import com.example.ai.MewAiRepository
 import com.example.data.ChatRepository
-import com.example.data.FIXED_PAIR_ROOM_ID
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
+import com.example.data.SharedIntentHandler
 import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.authEmailToE164
 import com.example.data.authStateFlow
 import com.example.data.signOutUser
 import com.example.firebase.ensureFirebaseInitialized
+import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessageSyncWorker
 import com.example.notifications.MewListenerService
 import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
+import com.example.ui.home.ChatsListScreen
+import com.example.ui.home.ChatsListViewModel
+import com.example.ui.home.FindFriendScreen
 import com.example.ui.lock.AppLockOverlay
 import com.example.ui.lock.LockMode
+import com.example.ui.screens.ContactInfoScreen
 import com.example.ui.screens.GalleryScreen
-import com.example.ui.screens.MemoryScreen
-import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.OwnProfileScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.AppThemeStyle
@@ -68,15 +76,18 @@ import com.example.ui.theme.MewChatTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-const val ROUTE_CHAT = "chat"
-const val ROUTE_SEARCH = "search"
-const val ROUTE_GALLERY = "gallery"
-const val ROUTE_PROFILE = "profile"
-const val ROUTE_MEMORY = "memory"
+const val ROUTE_CHATS = "chats"
+const val ROUTE_FIND_FRIEND = "find_friend?phone={phone}"
+const val ROUTE_CHAT = "chat/{roomId}"
+const val ROUTE_SEARCH = "search/{roomId}"
+const val ROUTE_GALLERY = "gallery/{roomId}"
+const val ROUTE_CONTACT_INFO = "contact/{roomId}"
+const val ROUTE_OWN_PROFILE = "own_profile"
 const val ROUTE_SETTINGS = "settings"
 
 @Composable
@@ -87,6 +98,10 @@ fun MewChatApp(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(isForeground) {
+        AppVisibilityTracker.isAppForeground = isForeground
+    }
 
     val firebaseInitError = remember(appContext) {
         runCatching {
@@ -136,6 +151,7 @@ fun MewChatApp(
 
     var pendingDisplayName by remember { mutableStateOf("") }
     var pendingPhone by remember { mutableStateOf("") }
+    var pendingPassword by remember { mutableStateOf("") }
 
     var isLocked by remember { mutableStateOf(false) }
     var initializedLockCheck by remember { mutableStateOf(false) }
@@ -180,41 +196,59 @@ fun MewChatApp(
                 MewListenerService.syncState(appContext, false)
             }
             AuthScreen(
-                onAuthSuccess = { name, phone ->
+                onAuthSuccess = { name, phone, password ->
                     pendingDisplayName = name
                     pendingPhone = phone
+                    pendingPassword = password
                 }
             )
             return@MewChatTheme
         }
 
         key(user.uid) {
-            var pairingError by remember(user.uid) { mutableStateOf<String?>(null) }
+            var sessionError by remember(user.uid) { mutableStateOf<String?>(null) }
+            var sessionReady by remember(user.uid) { mutableStateOf(false) }
+            var sessionAttempt by remember(user.uid) { mutableIntStateOf(0) }
+            val userAccountHolder = remember(user.uid) { MutableStateFlow<UserAccount?>(null) }
 
-            val accountState by remember(user.uid) {
+            val accountState by remember(user.uid, sessionAttempt) {
                 chatRepo.observeUserAccount(user.uid)
                     .map<UserAccount?, UiState<UserAccount?>> { UiState.Success(it) }
                     .catch { emit(UiState.Error(it.localizedMessage ?: "Failed to load profile")) }
             }.collectAsStateWithLifecycle(initialValue = UiState.Loading)
 
-            LaunchedEffect(user.uid, accountState) {
-                val acc = (accountState as? UiState.Success)?.data
-                if (accountState is UiState.Success && acc?.activeRoomId != FIXED_PAIR_ROOM_ID) {
+            LaunchedEffect(accountState) {
+                if (accountState is UiState.Success) {
+                    userAccountHolder.value = (accountState as UiState.Success).data
+                }
+            }
+
+            LaunchedEffect(user.uid, accountState, sessionAttempt) {
+                if (sessionReady) return@LaunchedEffect
+                if (accountState is UiState.Success) {
+                    val acc = (accountState as UiState.Success).data
                     val phone = pendingPhone
                         .ifBlank { user.phoneNumber.orEmpty() }
                         .ifBlank { authEmailToE164(user.email) }
+                        .ifBlank { acc?.phoneNumber.orEmpty() }
                     val name = pendingDisplayName
                         .ifBlank { acc?.displayName.orEmpty() }
                         .ifBlank { user.displayName.orEmpty() }
                         .ifBlank { phone.ifBlank { "Mew Friend" } }
-                    chatRepo.ensureFixedPairRoom(name, phone)
-                        .onSuccess {
-                            pairingError = null
-                            prefsRepo.setCachedRoomId(it)
-                        }
-                        .onFailure { err ->
-                            pairingError = err.localizedMessage ?: "Could not connect to private chat"
-                        }
+
+                    chatRepo.ensureUserSessionAndKeys(
+                        context = appContext,
+                        displayName = name,
+                        phoneLabel = phone,
+                        rawPassword = pendingPassword.ifBlank { null }
+                    ).onSuccess { initializedAcc ->
+                        userAccountHolder.value = initializedAcc
+                        pendingPassword = ""
+                        sessionError = null
+                        sessionReady = true
+                    }.onFailure { err ->
+                        sessionError = err.localizedMessage ?: "Could not initialize encrypted session"
+                    }
                 }
             }
 
@@ -227,18 +261,15 @@ fun MewChatApp(
                     ErrorRetryScreen(
                         message = acc.message,
                         onRetry = {
-                            scope.launch {
-                                val phone = pendingPhone
-                                    .ifBlank { user.phoneNumber.orEmpty() }
-                                    .ifBlank { authEmailToE164(user.email) }
-                                val name = pendingDisplayName
-                                    .ifBlank { user.displayName.orEmpty() }
-                                    .ifBlank { phone.ifBlank { "Mew Friend" } }
-                                chatRepo.ensureFixedPairRoom(name, phone)
-                            }
+                            sessionError = null
+                            sessionReady = false
+                            sessionAttempt++
                         },
                         onSignOut = {
                             MewListenerService.syncState(appContext, false)
+                            pendingDisplayName = ""
+                            pendingPhone = ""
+                            pendingPassword = ""
                             scope.launch {
                                 prefsRepo.setCachedRoomId("")
                                 signOutUser(scope)
@@ -248,26 +279,20 @@ fun MewChatApp(
                 }
 
                 is UiState.Success -> {
-                    val roomId = acc.data?.activeRoomId.orEmpty()
-                    if (roomId != FIXED_PAIR_ROOM_ID) {
-                        if (pairingError != null) {
+                    if (!sessionReady) {
+                        if (sessionError != null) {
                             ErrorRetryScreen(
-                                message = pairingError.orEmpty(),
+                                message = sessionError.orEmpty(),
                                 onRetry = {
-                                    pairingError = null
-                                    scope.launch {
-                                        val phone = pendingPhone
-                                            .ifBlank { user.phoneNumber.orEmpty() }
-                                            .ifBlank { authEmailToE164(user.email) }
-                                        val name = pendingDisplayName
-                                            .ifBlank { user.displayName.orEmpty() }
-                                            .ifBlank { phone.ifBlank { "Mew Friend" } }
-                                        chatRepo.ensureFixedPairRoom(name, phone)
-                                            .onFailure { pairingError = it.localizedMessage }
-                                    }
+                                    sessionError = null
+                                    sessionReady = false
+                                    sessionAttempt++
                                 },
                                 onSignOut = {
                                     MewListenerService.syncState(appContext, false)
+                                    pendingDisplayName = ""
+                                    pendingPhone = ""
+                                    pendingPassword = ""
                                     scope.launch {
                                         prefsRepo.setCachedRoomId("")
                                         signOutUser(scope)
@@ -278,136 +303,245 @@ fun MewChatApp(
                             LoadingScreen()
                         }
                     } else {
-                        key("${user.uid}_$roomId") {
-                            val chatVm: ChatViewModel = viewModel(
-                                key = "${user.uid}_$roomId",
-                                factory = viewModelFactory {
-                                    initializer {
-                                        ChatViewModel(
-                                            chatRepo = chatRepo,
-                                            aiRepo = aiRepo,
-                                            prefsRepo = prefsRepo,
-                                            appContext = appContext,
-                                            currentUserId = user.uid,
-                                            roomId = roomId
-                                        )
+                        val chatsListVm: ChatsListViewModel = viewModel(
+                            key = "home_${user.uid}",
+                            factory = viewModelFactory {
+                                initializer {
+                                    ChatsListViewModel(
+                                        chatRepo = chatRepo,
+                                        prefsRepo = prefsRepo,
+                                        appContext = appContext,
+                                        currentUserId = user.uid,
+                                        userAccountFlow = userAccountHolder
+                                    )
+                                }
+                            }
+                        )
+
+                        LaunchedEffect(appContext, user.uid) {
+                            MessageSyncWorker.schedule(appContext)
+                        }
+
+                        LaunchedEffect(
+                            appContext,
+                            user.uid,
+                            isForeground,
+                            settings.notificationsEnabled,
+                            settings.instantNotifications
+                        ) {
+                            val shouldRun = settings.notificationsEnabled && settings.instantNotifications
+                            if (!shouldRun) {
+                                MewListenerService.syncState(appContext, false)
+                            } else if (isForeground) {
+                                MewListenerService.syncState(appContext, true)
+                            }
+                        }
+
+                        var activePinModal by remember { mutableStateOf<LockMode?>(null) }
+                        var highlightMessageId by remember { mutableStateOf<String?>(null) }
+                        val navController = rememberNavController()
+                        val pendingNotifRoom by SharedIntentHandler.pendingNotificationRoomId.collectAsStateWithLifecycle()
+
+                        LaunchedEffect(pendingNotifRoom) {
+                            val targetRoom = pendingNotifRoom ?: return@LaunchedEffect
+                            SharedIntentHandler.consumeOpenRoom()
+                            navController.navigate("chat/${Uri.encode(targetRoom)}") {
+                                launchSingleTop = true
+                            }
+                        }
+
+                        if (activePinModal != null) {
+                            val mode = activePinModal!!
+                            AppLockOverlay(
+                                mode = mode,
+                                biometricEnabled = false,
+                                prefsRepo = prefsRepo,
+                                onSuccess = {
+                                    when (mode) {
+                                        LockMode.CREATE -> {
+                                            activePinModal = null
+                                            chatsListVm.showToast("PIN Lock enabled")
+                                        }
+                                        LockMode.VERIFY_TO_DISABLE -> {
+                                            activePinModal = null
+                                            chatsListVm.disableAppLock()
+                                        }
+                                        LockMode.VERIFY_TO_CHANGE -> {
+                                            activePinModal = LockMode.CREATE
+                                        }
+                                        LockMode.UNLOCK -> {
+                                            activePinModal = null
+                                        }
                                     }
-                                }
+                                },
+                                onCancel = { activePinModal = null }
                             )
-
-                            LaunchedEffect(appContext, roomId) {
-                                MessageSyncWorker.schedule(appContext)
-                            }
-
-                            LaunchedEffect(
-                                appContext,
-                                roomId,
-                                isForeground,
-                                settings.notificationsEnabled,
-                                settings.instantNotifications
+                        } else {
+                            NavHost(
+                                navController = navController,
+                                startDestination = ROUTE_CHATS
                             ) {
-                                val shouldRun = settings.notificationsEnabled && settings.instantNotifications
-                                if (!shouldRun) {
-                                    MewListenerService.syncState(appContext, false)
-                                } else if (isForeground) {
-                                    MewListenerService.syncState(appContext, true)
+                                composable(ROUTE_CHATS) {
+                                    ChatsListScreen(
+                                        viewModel = chatsListVm,
+                                        onOpenChat = { roomId ->
+                                            navController.navigate("chat/${Uri.encode(roomId)}")
+                                        },
+                                        onOpenFindFriend = { prefillPhone ->
+                                            navController.navigate("find_friend?phone=${Uri.encode(prefillPhone)}")
+                                        },
+                                        onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
+                                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                                    )
                                 }
-                            }
 
-                            LaunchedEffect(isForeground) {
-                                chatVm.onForegroundStateChanged(isForeground)
-                            }
-
-                            var activePinModal by remember { mutableStateOf<LockMode?>(null) }
-                            var highlightMessageId by remember { mutableStateOf<String?>(null) }
-                            val navController = rememberNavController()
-
-                            if (activePinModal != null) {
-                                val mode = activePinModal!!
-                                AppLockOverlay(
-                                    mode = mode,
-                                    biometricEnabled = false,
-                                    prefsRepo = prefsRepo,
-                                    onSuccess = {
-                                        when (mode) {
-                                            LockMode.CREATE -> {
-                                                activePinModal = null
-                                                chatVm.showToast("PIN Lock enabled")
-                                            }
-                                            LockMode.VERIFY_TO_DISABLE -> {
-                                                activePinModal = null
-                                                chatVm.disableAppLock()
-                                            }
-                                            LockMode.VERIFY_TO_CHANGE -> {
-                                                activePinModal = LockMode.CREATE
-                                            }
-                                            LockMode.UNLOCK -> {
-                                                activePinModal = null
+                                composable(
+                                    route = ROUTE_FIND_FRIEND,
+                                    arguments = listOf(
+                                        navArgument("phone") {
+                                            type = NavType.StringType
+                                            defaultValue = ""
+                                        }
+                                    )
+                                ) { backStackEntry ->
+                                    val prefill = backStackEntry.arguments?.getString("phone").orEmpty()
+                                    FindFriendScreen(
+                                        viewModel = chatsListVm,
+                                        initialPhone = prefill,
+                                        onBack = { navController.popBackStack() },
+                                        onChatOpened = { roomId ->
+                                            navController.navigate("chat/${Uri.encode(roomId)}") {
+                                                popUpTo(ROUTE_CHATS)
                                             }
                                         }
-                                    },
-                                    onCancel = { activePinModal = null }
-                                )
-                            } else {
-                                NavHost(
-                                    navController = navController,
-                                    startDestination = ROUTE_CHAT
-                                ) {
-                                    composable(ROUTE_CHAT) {
-                                        ChatScreen(
-                                            viewModel = chatVm,
-                                            highlightMessageId = highlightMessageId,
-                                            onHighlightConsumed = { highlightMessageId = null },
-                                            onOpenSearch = { navController.navigate(ROUTE_SEARCH) },
-                                            onOpenGallery = { navController.navigate(ROUTE_GALLERY) },
-                                            onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
-                                        )
-                                    }
-                                    composable(ROUTE_SEARCH) {
-                                        SearchScreen(
-                                            viewModel = chatVm,
-                                            onBack = { navController.popBackStack() },
-                                            onSelectMessage = { msgId ->
-                                                highlightMessageId = msgId
-                                                navController.popBackStack()
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_CHAT,
+                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                ) { backStackEntry ->
+                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                    val chatVm: ChatViewModel = viewModel(
+                                        viewModelStoreOwner = backStackEntry,
+                                        key = "${user.uid}_$roomId",
+                                        factory = viewModelFactory {
+                                            initializer {
+                                                ChatViewModel(
+                                                    chatRepo = chatRepo,
+                                                    aiRepo = aiRepo,
+                                                    prefsRepo = prefsRepo,
+                                                    appContext = appContext,
+                                                    currentUserId = user.uid,
+                                                    roomId = roomId,
+                                                    myAccountProvider = { userAccountHolder.value }
+                                                )
                                             }
-                                        )
+                                        }
+                                    )
+
+                                    LaunchedEffect(isForeground, roomId) {
+                                        chatVm.onForegroundStateChanged(isForeground)
                                     }
-                                    composable(ROUTE_GALLERY) {
-                                        GalleryScreen(
-                                            viewModel = chatVm,
-                                            onBack = { navController.popBackStack() }
-                                        )
+
+                                    ChatScreen(
+                                        viewModel = chatVm,
+                                        highlightMessageId = highlightMessageId,
+                                        onHighlightConsumed = { highlightMessageId = null },
+                                        onBack = { navController.popBackStack() },
+                                        onOpenContactInfo = { navController.navigate("contact/${Uri.encode(roomId)}") },
+                                        onOpenSearch = { navController.navigate("search/${Uri.encode(roomId)}") },
+                                        onOpenGallery = { navController.navigate("gallery/${Uri.encode(roomId)}") },
+                                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_SEARCH,
+                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                ) { backStackEntry ->
+                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                    val chatEntry = remember(backStackEntry) {
+                                        navController.getBackStackEntry("chat/${Uri.encode(roomId)}")
                                     }
-                                    composable(ROUTE_PROFILE) {
-                                        ProfileScreen(
-                                            viewModel = chatVm,
-                                            onBack = { navController.popBackStack() }
-                                        )
+                                    val chatVm: ChatViewModel = viewModel(
+                                        viewModelStoreOwner = chatEntry,
+                                        key = "${user.uid}_$roomId"
+                                    )
+                                    SearchScreen(
+                                        viewModel = chatVm,
+                                        onBack = { navController.popBackStack() },
+                                        onSelectMessage = { msgId ->
+                                            highlightMessageId = msgId
+                                            navController.popBackStack()
+                                        }
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_GALLERY,
+                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                ) { backStackEntry ->
+                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                    val chatEntry = remember(backStackEntry) {
+                                        navController.getBackStackEntry("chat/${Uri.encode(roomId)}")
                                     }
-                                    composable(ROUTE_MEMORY) {
-                                        MemoryScreen(
-                                            viewModel = chatVm,
-                                            onBack = { navController.popBackStack() }
-                                        )
+                                    val chatVm: ChatViewModel = viewModel(
+                                        viewModelStoreOwner = chatEntry,
+                                        key = "${user.uid}_$roomId"
+                                    )
+                                    GalleryScreen(
+                                        viewModel = chatVm,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_CONTACT_INFO,
+                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                ) { backStackEntry ->
+                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                    val chatEntry = remember(backStackEntry) {
+                                        navController.getBackStackEntry("chat/${Uri.encode(roomId)}")
                                     }
-                                    composable(ROUTE_SETTINGS) {
-                                        SettingsScreen(
-                                            viewModel = chatVm,
-                                            onBack = { navController.popBackStack() },
-                                            onOpenProfile = { navController.navigate(ROUTE_PROFILE) },
-                                            onOpenMemory = { navController.navigate(ROUTE_MEMORY) },
-                                            onRequestPinFlow = { mode -> activePinModal = mode },
-                                            onSignOut = {
-                                                MewListenerService.syncState(appContext, false)
-                                                scope.launch {
-                                                    chatRepo.updatePresence(roomId, online = false, typing = false)
-                                                    prefsRepo.setCachedRoomId("")
-                                                    signOutUser(scope)
+                                    val chatVm: ChatViewModel = viewModel(
+                                        viewModelStoreOwner = chatEntry,
+                                        key = "${user.uid}_$roomId"
+                                    )
+                                    ContactInfoScreen(
+                                        viewModel = chatVm,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(ROUTE_OWN_PROFILE) {
+                                    OwnProfileScreen(
+                                        viewModel = chatsListVm,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(ROUTE_SETTINGS) {
+                                    SettingsScreen(
+                                        viewModel = chatsListVm,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
+                                        onRequestPinFlow = { mode -> activePinModal = mode },
+                                        onSignOut = {
+                                            MewListenerService.syncState(appContext, false)
+                                            pendingDisplayName = ""
+                                            pendingPhone = ""
+                                            pendingPassword = ""
+                                            scope.launch {
+                                                val rooms = chatRepo.fetchUserRoomsOnce(user.uid)
+                                                rooms.forEach { r ->
+                                                    chatRepo.updatePresence(r.id, online = false, typing = false)
                                                 }
+                                                prefsRepo.setCachedRoomId("")
+                                                signOutUser(scope)
                                             }
-                                        )
-                                    }
+                                        }
+                                    )
                                 }
                             }
                         }

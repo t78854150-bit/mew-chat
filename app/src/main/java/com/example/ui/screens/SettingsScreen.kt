@@ -33,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
@@ -41,22 +40,14 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -89,33 +80,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.DEFAULT_AUTO_REPLY_TEXT
 import com.example.data.DisappearingTimer
-import com.example.ui.chat.ChatViewModel
+import com.example.ui.home.ChatsListViewModel
 import com.example.ui.lock.LockMode
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.LocalMewThemeExtras
 
-private val AUTO_REPLY_PRESETS = listOf(
-    "Busy right now, I'll reply soon" to "I'm busy right now, I'll get back to you soon.",
-    "Sleeping, talk in the morning" to "I'm sleeping right now, let's talk in the morning.",
-    "Away / studying, be right back" to "I'm away right now, I'll check messages in a bit.",
-    "Call me if it's urgent" to "Can't check messages right now, call me if it's urgent."
-)
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    viewModel: ChatViewModel,
+    viewModel: ChatsListViewModel,
     onBack: () -> Unit,
-    onOpenProfile: () -> Unit,
-    onOpenMemory: () -> Unit,
+    onOpenOwnProfile: () -> Unit,
     onRequestPinFlow: (LockMode) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
     val settings by viewModel.localSettings.collectAsStateWithLifecycle()
-    val myMember by viewModel.myMember.collectAsStateWithLifecycle()
+    val userAccount by viewModel.userAccountFlow.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -124,17 +106,6 @@ fun SettingsScreen(
         snackbarHostState.showSnackbar(msg)
         viewModel.clearToast()
     }
-
-    var autoReplyEnabled by remember(myMember?.autoReplyEnabled) {
-        mutableStateOf(myMember?.autoReplyEnabled ?: false)
-    }
-    var autoReplyAiEnabled by remember(myMember?.autoReplyAiEnabled) {
-        mutableStateOf(myMember?.autoReplyAiEnabled ?: false)
-    }
-    var autoReplyText by remember(myMember?.autoReplyText) {
-        mutableStateOf(myMember?.autoReplyText?.ifBlank { DEFAULT_AUTO_REPLY_TEXT } ?: DEFAULT_AUTO_REPLY_TEXT)
-    }
-    var presetMenuOpen by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var sysNotifAllowed by remember {
@@ -205,22 +176,14 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Quick Nav Card
+                // Profile Nav Card
                 SettingsCard {
                     NavRow(
                         icon = Icons.Default.Person,
-                        title = "Profile & Friend",
-                        subtitle = myMember?.displayName?.ifBlank { "Edit photo & name" } ?: "Edit photo & name",
+                        title = "My Profile",
+                        subtitle = userAccount?.displayName?.ifBlank { "Edit photo & name" } ?: "Edit photo & name",
                         tag = "settings_nav_profile",
-                        onClick = onOpenProfile
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    NavRow(
-                        icon = Icons.Default.Psychology,
-                        title = "Digital Profile (Memory)",
-                        subtitle = "AI learns your preferences & style",
-                        tag = "settings_nav_memory",
-                        onClick = onOpenMemory
+                        onClick = onOpenOwnProfile
                     )
                 }
 
@@ -276,9 +239,9 @@ fun SettingsScreen(
                     ToggleRow(
                         title = "Send Read Receipts",
                         subtitle = "Show blue ticks when you read messages",
-                        checked = myMember?.sendReadReceipts ?: true,
+                        checked = settings.sendReadReceipts,
                         tag = "settings_read_receipts_switch",
-                        onCheckedChange = { viewModel.updateReadReceipts(it) }
+                        onCheckedChange = { viewModel.updateGlobalReadReceipts(it) }
                     )
                     ToggleRow(
                         title = "Chat Sounds",
@@ -418,108 +381,6 @@ fun SettingsScreen(
                             tag = "settings_biometric_switch",
                             onCheckedChange = { viewModel.setBiometricLockEnabled(it) }
                         )
-                    }
-                }
-
-                // MewChat AI Auto-Reply Card
-                SettingsCard {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Offline Auto-Reply (MewChat AI)", style = MaterialTheme.typography.titleMedium)
-                    }
-                    ToggleRow(
-                        title = "Enable Offline Auto-Reply",
-                        subtitle = "Replies automatically when you're offline for 2+ minutes",
-                        checked = autoReplyEnabled,
-                        tag = "settings_autoreply_switch",
-                        onCheckedChange = {
-                            autoReplyEnabled = it
-                            viewModel.updateAutoReply(
-                                enabled = it,
-                                aiEnabled = autoReplyAiEnabled,
-                                text = autoReplyText,
-                                notice = if (it) "Offline Auto-Reply turned on" else "Offline Auto-Reply turned off"
-                            )
-                        }
-                    )
-
-                    ExposedDropdownMenuBox(
-                        expanded = presetMenuOpen,
-                        onExpandedChange = { presetMenuOpen = it }
-                    ) {
-                        OutlinedTextField(
-                            value = "Choose a preset message",
-                            onValueChange = {},
-                            readOnly = true,
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetMenuOpen) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        ExposedDropdownMenu(
-                            expanded = presetMenuOpen,
-                            onDismissRequest = { presetMenuOpen = false }
-                        ) {
-                            AUTO_REPLY_PRESETS.forEach { (label, body) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        autoReplyText = body
-                                        presetMenuOpen = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = autoReplyText,
-                        onValueChange = { if (it.length <= 180) autoReplyText = it },
-                        label = { Text("Custom auto-reply message") },
-                        maxLines = 3,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_autoreply_input")
-                    )
-
-                    ToggleRow(
-                        title = "Let MewChat AI answer questions",
-                        subtitle = "Uses MewChat AI while keeping private memories hidden",
-                        checked = autoReplyAiEnabled,
-                        tag = "settings_autoreply_ai_switch",
-                        onCheckedChange = {
-                            autoReplyAiEnabled = it
-                            viewModel.updateAutoReply(
-                                enabled = autoReplyEnabled,
-                                aiEnabled = it,
-                                text = autoReplyText,
-                                notice = if (it) "MewChat AI auto-reply turned on" else "MewChat AI auto-reply turned off"
-                            )
-                        }
-                    )
-
-                    Button(
-                        onClick = {
-                            viewModel.updateAutoReply(
-                                enabled = autoReplyEnabled,
-                                aiEnabled = autoReplyAiEnabled,
-                                text = autoReplyText,
-                                notice = "Auto-reply settings saved"
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_autoreply_save_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Text("Save Auto-Reply")
                     }
                 }
 

@@ -8,7 +8,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,10 +28,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,31 +57,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.UiState
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.MemberAvatar
+import com.example.ui.home.ChatsListViewModel
 import com.example.ui.media.ProfileAvatarCropDialog
+import com.example.ui.theme.MewOnlineGreen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen(
-    viewModel: ChatViewModel,
+fun OwnProfileScreen(
+    viewModel: ChatsListViewModel,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val myMember by viewModel.myMember.collectAsStateWithLifecycle()
-    val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
-    val roomState by viewModel.roomState.collectAsStateWithLifecycle()
-    val room = (roomState as? UiState.Success)?.data
+    val userAccount by viewModel.userAccountFlow.collectAsStateWithLifecycle()
 
-    var displayName by remember(myMember?.displayName) {
-        mutableStateOf(myMember?.displayName.orEmpty())
-    }
-    var phoneLabel by remember(myMember?.phoneLabel) {
-        mutableStateOf(myMember?.phoneLabel.orEmpty())
+    var displayName by remember(userAccount?.displayName) {
+        mutableStateOf(userAccount?.displayName.orEmpty())
     }
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var showSourceDialog by remember { mutableStateOf(false) }
@@ -97,7 +96,7 @@ fun ProfileScreen(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap ->
         if (bitmap != null) {
-            viewModel.saveProfileBitmap(displayName, phoneLabel, bitmap)
+            viewModel.saveOwnProfileBitmap(displayName, bitmap)
         }
     }
 
@@ -111,13 +110,12 @@ fun ProfileScreen(
         }
     }
 
-    val isBlockedByMe = room != null && viewModel.currentUserId in room.blockedBy
     val accent = MaterialTheme.colorScheme.primary
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Profile & Friend") },
+                title = { Text("My Profile") },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("profile_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -161,13 +159,11 @@ fun ProfileScreen(
                         ) {
                             MemberAvatar(
                                 name = displayName.ifBlank { "Me" },
-                                avatarBase64 = myMember?.avatarBase64.orEmpty(),
-                                sizeDp = 86
+                                avatarBase64 = userAccount?.avatarBase64.orEmpty(),
+                                sizeDp = 90
                             )
                         }
-                        TextButton(
-                            onClick = { showSourceDialog = true }
-                        ) {
+                        TextButton(onClick = { showSourceDialog = true }) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Change & Crop Photo")
@@ -184,19 +180,8 @@ fun ProfileScreen(
                                 .testTag("profile_name_input")
                         )
 
-                        OutlinedTextField(
-                            value = phoneLabel,
-                            onValueChange = { if (it.length <= 24) phoneLabel = it },
-                            label = { Text("Mobile Number Label") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("profile_phone_input")
-                        )
-
                         Button(
-                            onClick = { viewModel.saveProfile(displayName, phoneLabel, null) },
+                            onClick = { viewModel.saveOwnProfile(displayName, null) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -209,7 +194,6 @@ fun ProfileScreen(
                     }
                 }
 
-                // Verified Phone Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -219,84 +203,30 @@ fun ProfileScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Account", style = MaterialTheme.typography.titleMedium)
+                        Text("Registered Number", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = myMember?.phoneLabel?.ifBlank { "Verified Phone" } ?: "Verified Phone",
+                            text = userAccount?.phoneNumber?.ifBlank { "Verified Phone" } ?: "Verified Phone",
                             style = MaterialTheme.typography.titleMedium,
                             color = accent,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = "Private 2-person chat is automatically linked between your two allowed numbers.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Partner Card
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("Your Friend", style = MaterialTheme.typography.titleMedium)
-                        if (partnerMember == null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MewOnlineGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = "Once your friend signs up with their number, they'll appear here.",
+                                text = "Friends can find you in Mew Chat using this phone number. All chats are end-to-end encrypted.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                MemberAvatar(
-                                    name = partnerMember?.displayName ?: "Friend",
-                                    avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
-                                    sizeDp = 54,
-                                    onlineDot = partnerMember?.online == true
-                                )
-                                Column {
-                                    Text(
-                                        text = partnerMember?.displayName ?: "Friend",
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    val phone = partnerMember?.phoneLabel.orEmpty()
-                                    if (phone.isNotBlank()) {
-                                        Text(
-                                            text = phone,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.toggleBlock() },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("profile_block_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = if (isBlockedByMe) {
-                                    ButtonDefaults.outlinedButtonColors(contentColor = accent)
-                                } else {
-                                    ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                                }
-                            ) {
-                                Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (isBlockedByMe) "Unblock Friend" else "Block Friend")
-                            }
                         }
                     }
                 }
@@ -310,13 +240,13 @@ fun ProfileScreen(
             onDismiss = { pendingCropUri = null },
             onCropped = { croppedBmp ->
                 pendingCropUri = null
-                viewModel.saveProfileBitmap(displayName, phoneLabel, croppedBmp)
+                viewModel.saveOwnProfileBitmap(displayName, croppedBmp)
             }
         )
     }
 
     if (showSourceDialog) {
-        androidx.compose.material3.AlertDialog(
+        AlertDialog(
             onDismissRequest = { showSourceDialog = false },
             title = { Text("Profile Photo Source") },
             text = { Text("Choose how you want to set your profile photo.") },
@@ -339,7 +269,7 @@ fun ProfileScreen(
                         if (ContextCompat.checkSelfPermission(
                                 context,
                                 android.Manifest.permission.CAMERA
-                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) == PackageManager.PERMISSION_GRANTED
                         ) {
                             cameraPreviewLauncher.launch(null)
                         } else {
@@ -351,5 +281,163 @@ fun ProfileScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ContactInfoScreen(
+    viewModel: ChatViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
+    val roomState by viewModel.roomState.collectAsStateWithLifecycle()
+    val fingerprint by viewModel.safetyFingerprint.collectAsStateWithLifecycle()
+    val room = (roomState as? UiState.Success)?.data
+    val isBlockedByMe = room != null && viewModel.currentUserId in room.blockedBy
+    val accent = MaterialTheme.colorScheme.primary
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Contact Info") },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("contact_info_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MemberAvatar(
+                            name = partnerMember?.displayName ?: "Friend",
+                            avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
+                            sizeDp = 88,
+                            onlineDot = partnerMember?.online == true
+                        )
+                        Text(
+                            text = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val phone = partnerMember?.phoneLabel.orEmpty()
+                        if (phone.isNotBlank()) {
+                            Text(
+                                text = phone,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // E2EE Safety Number Verification Card
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        .testTag("e2ee_security_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = MewOnlineGreen
+                            )
+                            Text("End-to-End Encryption", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = "Messages, photos, and voice notes are encrypted with keys held only on your and your friend's devices.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (fingerprint.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = fingerprint,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Mew Chat Security Code", fingerprint))
+                                    viewModel.showToast("Security code copied")
+                                },
+                                modifier = Modifier.testTag("copy_safety_code_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Safety Number")
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.toggleBlock() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("contact_block_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = if (isBlockedByMe) {
+                        ButtonDefaults.outlinedButtonColors(contentColor = accent)
+                    } else {
+                        ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    }
+                ) {
+                    Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isBlockedByMe) "Unblock Friend" else "Block Friend", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }

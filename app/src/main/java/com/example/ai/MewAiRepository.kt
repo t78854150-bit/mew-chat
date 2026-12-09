@@ -3,8 +3,6 @@ package com.example.ai
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
-import com.example.data.MemoryCategory
-import com.example.data.MemoryItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,19 +19,31 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "MewAiRepo"
 private const val CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 private const val AUDIO_TRANSCRIPTIONS_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
-private const val PRIMARY_CHAT_MODEL = "llama-3.3-70b-versatile"
-private const val FALLBACK_CHAT_MODEL = "llama-3.1-8b-instant"
-private const val PRIMARY_WHISPER_MODEL = "whisper-large-v3-turbo"
-private const val FALLBACK_WHISPER_MODEL = "whisper-large-v3"
-private const val PRIMARY_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
-private const val FALLBACK_VISION_MODEL = "meta-llama/llama-4-maverick-17b-128e-instruct"
+private const val MODELS_URL = "https://api.groq.com/openai/v1/models"
 
-data class MemoryAddEntry(val category: String, val text: String)
-data class MemoryUpdateEntry(val id: String, val text: String)
-data class MemoryLearnDelta(
-    val add: List<MemoryAddEntry>,
-    val update: List<MemoryUpdateEntry>,
-    val removeIds: List<String>
+private val TEXT_CHAT_CANDIDATES = listOf(
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "qwen/qwen3-32b",
+    "llama-3.1-8b-instant",
+    "gemma2-9b-it",
+    "mixtral-8x7b-32768"
+)
+
+private val VISION_CANDIDATES = listOf(
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "llama-3.2-90b-vision-preview",
+    "llama-3.2-11b-vision-preview"
+)
+
+private val WHISPER_CANDIDATES = listOf(
+    "whisper-large-v3-turbo",
+    "whisper-large-v3",
+    "distil-whisper-large-v3-en"
 )
 
 class MewAiRepository {
@@ -46,6 +56,15 @@ class MewAiRepository {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val audioMediaType = "audio/mp4".toMediaType()
+
+    @Volatile
+    private var cachedTextModel: String? = null
+
+    @Volatile
+    private var cachedVisionModel: String? = null
+
+    @Volatile
+    private var cachedWhisperModel: String? = null
 
     private fun requireGroqApiKey(): String {
         val key = BuildConfig.GROQ_API_KEY.trim()
@@ -110,6 +129,47 @@ class MewAiRepository {
         }
     }
 
+    private suspend fun fetchAvailableGroqModels(): List<String> = withContext(Dispatchers.IO) {
+        val apiKey = requireGroqApiKey()
+        val request = Request.Builder()
+            .url(MODELS_URL)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList<String>()
+                val raw = response.body?.string().orEmpty()
+                val arr = JSONObject(raw).optJSONArray("data") ?: return@use emptyList<String>()
+                (0 until arr.length()).mapNotNull { idx ->
+                    arr.optJSONObject(idx)?.optString("id")?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun tryChatSingleModel(
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+        maxTokens: Int,
+        temperature: Double
+    ): String {
+        return try {
+            executeChatCompletion(model, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
+        } catch (e: GroqHttpException) {
+            if (jsonMode && e.code == 400 &&
+                (e.message.orEmpty().contains("response_format", ignoreCase = true) ||
+                    e.message.orEmpty().contains("json", ignoreCase = true))
+            ) {
+                executeChatCompletion(model, systemPrompt, userPrompt, false, maxTokens, temperature)
+            } else {
+                throw e
+            }
+        }
+    }
+
     private suspend fun chatWithFallback(
         systemPrompt: String,
         userPrompt: String,
@@ -117,18 +177,55 @@ class MewAiRepository {
         maxTokens: Int = 1024,
         temperature: Double = 0.4
     ): String {
-        return try {
-            executeChatCompletion(PRIMARY_CHAT_MODEL, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GroqHttpException) {
-            if (e.code == 401 || e.code == 403) throw e
-            Log.w(TAG, "Primary Groq model failed (${e.code}), trying fallback model", e)
-            executeChatCompletion(FALLBACK_CHAT_MODEL, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
-        } catch (e: IOException) {
-            Log.w(TAG, "Primary Groq request timed out/IO error, trying fallback model", e)
-            executeChatCompletion(FALLBACK_CHAT_MODEL, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
+        val tried = mutableSetOf<String>()
+        var lastError: Exception? = null
+        val initialCandidates = (listOfNotNull(cachedTextModel) + TEXT_CHAT_CANDIDATES).distinct()
+
+        for (model in initialCandidates) {
+            tried.add(model)
+            try {
+                val res = tryChatSingleModel(model, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
+                cachedTextModel = model
+                return res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GroqHttpException) {
+                if (model == cachedTextModel) cachedTextModel = null
+                if (e.code == 401 || e.code == 403) throw e
+                Log.w(TAG, "Groq model $model failed (${e.code}): ${e.message}")
+                lastError = e
+            } catch (e: IOException) {
+                Log.w(TAG, "Groq model $model IO error", e)
+                lastError = e
+            }
         }
+
+        val liveModels = fetchAvailableGroqModels().filter { id ->
+            id !in tried &&
+                !id.contains("whisper", ignoreCase = true) &&
+                !id.contains("guard", ignoreCase = true) &&
+                !id.contains("tts", ignoreCase = true) &&
+                !id.contains("playai", ignoreCase = true) &&
+                !id.contains("orpheus", ignoreCase = true) &&
+                !id.contains("embed", ignoreCase = true)
+        }
+        for (model in liveModels.take(5)) {
+            try {
+                val res = tryChatSingleModel(model, systemPrompt, userPrompt, jsonMode, maxTokens, temperature)
+                cachedTextModel = model
+                return res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GroqHttpException) {
+                if (e.code == 401 || e.code == 403) throw e
+                Log.w(TAG, "Discovered Groq model $model failed (${e.code}): ${e.message}")
+                lastError = e
+            } catch (e: IOException) {
+                lastError = e
+            }
+        }
+
+        throw lastError ?: IllegalStateException("MewChat AI is temporarily unavailable.")
     }
 
     private suspend fun executeAudioTranscription(
@@ -258,15 +355,43 @@ class MewAiRepository {
                 append("Photo caption: \"$caption\".")
             }
         }
-        val answer = try {
-            executeVisionCompletion(PRIMARY_VISION_MODEL, base64Image, prompt)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GroqHttpException) {
-            if (e.code == 401 || e.code == 403) throw e
-            executeVisionCompletion(FALLBACK_VISION_MODEL, base64Image, prompt)
+        val tried = mutableSetOf<String>()
+        var lastError: Exception? = null
+        var answer: String? = null
+        val candidates = (listOfNotNull(cachedVisionModel) + VISION_CANDIDATES).distinct()
+        for (model in candidates) {
+            tried.add(model)
+            try {
+                answer = executeVisionCompletion(model, base64Image, prompt)
+                cachedVisionModel = model
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GroqHttpException) {
+                if (model == cachedVisionModel) cachedVisionModel = null
+                if (e.code == 401 || e.code == 403) throw e
+                lastError = e
+            } catch (e: IOException) {
+                lastError = e
+            }
         }
-        Result.success(answer)
+        if (answer == null) {
+            val liveVision = fetchAvailableGroqModels().filter { id ->
+                id !in tried && (id.contains("vision", ignoreCase = true) || id.contains("llama-4", ignoreCase = true))
+            }
+            for (model in liveVision.take(3)) {
+                try {
+                    answer = executeVisionCompletion(model, base64Image, prompt)
+                    cachedVisionModel = model
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+        }
+        Result.success(answer ?: throw (lastError ?: IllegalStateException("MewChat AI couldn't describe this photo.")))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -276,15 +401,43 @@ class MewAiRepository {
 
     suspend fun transcribeVoiceNote(base64Audio: String): Result<String> = try {
         val audioBytes = Base64.decode(base64Audio, Base64.DEFAULT)
-        val transcript = try {
-            executeAudioTranscription(PRIMARY_WHISPER_MODEL, audioBytes)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: GroqHttpException) {
-            if (e.code == 401 || e.code == 403) throw e
-            executeAudioTranscription(FALLBACK_WHISPER_MODEL, audioBytes)
+        val tried = mutableSetOf<String>()
+        var lastError: Exception? = null
+        var transcript: String? = null
+        val candidates = (listOfNotNull(cachedWhisperModel) + WHISPER_CANDIDATES).distinct()
+        for (model in candidates) {
+            tried.add(model)
+            try {
+                transcript = executeAudioTranscription(model, audioBytes)
+                cachedWhisperModel = model
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GroqHttpException) {
+                if (model == cachedWhisperModel) cachedWhisperModel = null
+                if (e.code == 401 || e.code == 403) throw e
+                lastError = e
+            } catch (e: IOException) {
+                lastError = e
+            }
         }
-        Result.success(transcript)
+        if (transcript == null) {
+            val liveWhisper = fetchAvailableGroqModels().filter { id ->
+                id !in tried && id.contains("whisper", ignoreCase = true)
+            }
+            for (model in liveWhisper.take(3)) {
+                try {
+                    transcript = executeAudioTranscription(model, audioBytes)
+                    cachedWhisperModel = model
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+        }
+        Result.success(transcript ?: throw (lastError ?: IllegalStateException("Couldn't transcribe this voice message.")))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -311,144 +464,6 @@ class MewAiRepository {
         throw e
     } catch (e: Exception) {
         Log.e(TAG, "suggestReplies failed", e)
-        Result.failure(e)
-    }
-
-    suspend fun summarizeAwayMessages(messagesText: String): Result<String> = try {
-        val summary = chatWithFallback(
-            systemPrompt = "Summarize in English in ONE short line (max 25 words) what the friend's messages below are about: " +
-                "topics only, no quoting. If anything looks urgent, start with 'Urgent: '. Output only that single line.",
-            userPrompt = messagesText,
-            maxTokens = 160,
-            temperature = 0.2
-        )
-        Result.success(summary.replace(Regex("\\s+"), " ").take(200))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.e(TAG, "summarizeAwayMessages failed", e)
-        Result.failure(e)
-    }
-
-    suspend fun generateAutoReply(
-        ownerName: String,
-        statusNote: String,
-        publicCard: String,
-        recentHistory: String,
-        latestFromFriend: String
-    ): Result<String?> = try {
-        val silent = "love, relationship, girlfriend or boyfriend, proposals, marriage, money, loans, meeting or making plans"
-        val factsBlock = if (publicCard.isNotBlank()) {
-            "DIGITAL PROFILE OF $ownerName (approved by them; use it naturally; never reveal wishes or dreams unless directly asked):\n$publicCard\n"
-        } else {
-            "FACTS ABOUT $ownerName: none provided. Use only facts $ownerName stated in the earlier conversation. Never guess.\n"
-        }
-
-        val raw = chatWithFallback(
-            systemPrompt = "You are MewChat AI, $ownerName's automatic assistant while $ownerName is offline.\n" +
-                "Status note from $ownerName: $statusNote\n" +
-                factsBlock +
-                "RULES:\n" +
-                "1. Return strict JSON: {\"skip\": boolean, \"reply\": string}.\n" +
-                "2. Write ONE short reply (1-2 sentences). No lists or labels.\n" +
-                "3. Match the friend's script exactly: Bengali script gets Bengali script; Banglish gets Banglish; English gets English.\n" +
-                "4. Never claim to be $ownerName in first person; never make promises, plans, agreements, or accept/reject requests.\n" +
-                "5. For personal, serious, romantic, or money topics, set skip=true.\n" +
-                "6. SILENT TOPICS: $silent. If touched, set skip=true.",
-            userPrompt = "Earlier conversation:\n$recentHistory\n\nFriend's latest messages:\n$latestFromFriend",
-            jsonMode = true,
-            maxTokens = 300,
-            temperature = 0.4
-        )
-        val obj = extractJsonObject(raw)
-        val skip = obj.optBoolean("skip", false)
-        val candidate = obj.optString("reply", "").trim()
-        if (skip || candidate.isBlank()) {
-            Result.success(null)
-        } else {
-            val verdict = chatWithFallback(
-                systemPrompt = "You are a strict safety checker for an auto-reply written on behalf of $ownerName. " +
-                    "Answer BAD if the reply makes a promise/plan for $ownerName, speaks as $ownerName in first person, " +
-                    "invents private facts not in [$publicCard], or touches [$silent]. Otherwise answer OK. " +
-                    "Output exactly OK or BAD.",
-                userPrompt = "Friend wrote:\n$latestFromFriend\n\nReply to check:\n$candidate",
-                maxTokens = 20,
-                temperature = 0.0
-            )
-            if (verdict.trim().startsWith("OK", ignoreCase = true)) {
-                Result.success(candidate.take(450))
-            } else {
-                Result.success(null)
-            }
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.e(TAG, "generateAutoReply failed", e)
-        Result.failure(e)
-    }
-
-    suspend fun learnDigitalProfile(
-        existingItems: List<MemoryItem>,
-        recentChat: String
-    ): Result<MemoryLearnDelta> = try {
-        val cur = if (existingItems.isEmpty()) {
-            "(empty)"
-        } else {
-            existingItems.joinToString("\n") { item ->
-                val locked = if (item.createdBy == "USER") " | LOCKED" else ""
-                "${item.id} | ${item.category} | ${item.text}$locked"
-            }
-        }
-        val raw = chatWithFallback(
-            systemPrompt = "You maintain a digital profile (memory) of ME from lines starting with 'ME:' in a private two-person chat. " +
-                "Never record anything about OTHER. Valid categories: about, like, dislike, wish, dream, routine, call, style, other.\n" +
-                "Return strict JSON: {\"add\": [{\"c\": \"like\", \"t\": \"short Bengali fact\"}], \"update\": [{\"id\": \"docId\", \"t\": \"updated Bengali fact\"}], \"remove\": [\"docId\"]}.\n" +
-                "RULES:\n" +
-                "- Max 6 total changes.\n" +
-                "- Write each item in Bengali script, short (under 80 chars).\n" +
-                "- Never save passwords, OTP, bank/card/ID numbers, addresses, or health details.\n" +
-                "- Never update or remove LOCKED lines.",
-            userPrompt = "CURRENT PROFILE:\n$cur\n\nCHAT:\n$recentChat",
-            jsonMode = true,
-            maxTokens = 700,
-            temperature = 0.2
-        )
-        val obj = extractJsonObject(raw)
-        val adds = mutableListOf<MemoryAddEntry>()
-        val updates = mutableListOf<MemoryUpdateEntry>()
-        val removes = mutableListOf<String>()
-
-        val addArr = obj.optJSONArray("add")
-        if (addArr != null) {
-            for (i in 0 until minOf(addArr.length(), 6)) {
-                val item = addArr.optJSONObject(i) ?: continue
-                val c = MemoryCategory.fromKey(item.optString("c")).key
-                val t = item.optString("t").trim().take(120)
-                if (t.isNotEmpty()) adds += MemoryAddEntry(c, t)
-            }
-        }
-        val updArr = obj.optJSONArray("update")
-        if (updArr != null) {
-            for (i in 0 until minOf(updArr.length(), 6)) {
-                val item = updArr.optJSONObject(i) ?: continue
-                val id = item.optString("id").trim()
-                val t = item.optString("t").trim().take(120)
-                if (id.isNotEmpty() && t.isNotEmpty()) updates += MemoryUpdateEntry(id, t)
-            }
-        }
-        val remArr = obj.optJSONArray("remove")
-        if (remArr != null) {
-            for (i in 0 until minOf(remArr.length(), 6)) {
-                val id = remArr.optString(i).trim()
-                if (id.isNotEmpty()) removes += id
-            }
-        }
-        Result.success(MemoryLearnDelta(adds, updates, removes))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.e(TAG, "learnDigitalProfile failed", e)
         Result.failure(e)
     }
 

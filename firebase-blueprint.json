@@ -2,101 +2,102 @@
   "entities": {
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Private user account root storing profile display details and current paired room ID.",
+      "description": "Private user account storing profile details, phone number, E2EE public key, and password-wrapped private key backup.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Authenticated Firebase UID." },
         "displayName": { "type": "string", "description": "User display name (1-30 chars)." },
-        "phoneLabel": { "type": "string", "description": "Optional mobile number label shown in profile." },
-        "activeRoomId": { "type": "string", "description": "Currently paired 2-person room ID." },
+        "phoneNumber": { "type": "string", "description": "Normalized E.164 phone number." },
+        "phoneKey": { "type": "string", "description": "Digits-only phone key for directory lookup." },
+        "avatarBase64": { "type": "string", "description": "Compressed profile avatar JPEG in Base64." },
+        "e2eePublicKey": { "type": "string", "description": "Base64-encoded ECDH P-256 public key." },
+        "encryptedPrivateKey": { "type": "string", "description": "PBKDF2+AES-GCM password-wrapped ECDH private key backup." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },
-      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+      "required": [
+        "userId", "displayName", "phoneNumber", "phoneKey",
+        "avatarBase64", "e2eePublicKey", "encryptedPrivateKey",
+        "createdAt", "updatedAt"
+      ]
     },
-    "MemoryItem": {
-      "title": "MemoryItem",
-      "description": "Private digital profile memory item owned strictly by one user.",
+    "PhoneDirectoryEntry": {
+      "title": "PhoneDirectoryEntry",
+      "description": "Exact-number lookup record allowing signed-in users to find a registered friend by phone number without listing the directory.",
       "type": "object",
       "properties": {
-        "category": {
-          "type": "string",
-          "enum": ["about", "like", "dislike", "wish", "dream", "routine", "call", "style", "other"]
-        },
-        "text": { "type": "string", "description": "Fact text in Bengali/English (1-160 chars)." },
-        "createdBy": { "type": "string", "enum": ["USER", "AI"] },
-        "privateItem": { "type": "boolean", "description": "True if locked and hidden from offline auto-reply card." },
+        "userId": { "type": "string" },
+        "phoneKey": { "type": "string", "description": "Digits-only phone key matching document ID." },
+        "phoneNumber": { "type": "string", "description": "Normalized E.164 phone number." },
+        "displayName": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "e2eePublicKey": { "type": "string", "description": "Base64 ECDH P-256 public key for E2EE session setup." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["category", "text", "createdBy", "privateItem", "createdAt", "updatedAt"]
-    },
-    "MemoryMeta": {
-      "title": "MemoryMeta",
-      "description": "Auto-learning preferences and timestamps for a user's digital profile.",
-      "type": "object",
-      "properties": {
-        "learnEnabled": { "type": "boolean" },
-        "lastLearnedEpochMs": { "type": "integer" },
-        "lastRunEpochMs": { "type": "integer" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["learnEnabled", "lastLearnedEpochMs", "lastRunEpochMs", "updatedAt"]
+      "required": [
+        "userId", "phoneKey", "phoneNumber", "displayName",
+        "avatarBase64", "e2eePublicKey", "createdAt", "updatedAt"
+      ]
     },
     "ChatRoom": {
       "title": "ChatRoom",
-      "description": "Private 2-person chat room identified by invite code.",
+      "description": "Direct 1-to-1 encrypted chat room keyed deterministically by sorted member UIDs.",
       "type": "object",
       "properties": {
         "creatorId": { "type": "string" },
-        "memberUids": { "type": "array", "description": "Up to 2 paired Firebase UIDs." },
+        "memberUids": { "type": "array", "description": "Two paired Firebase UIDs." },
         "pinnedMessageId": { "type": "string" },
         "blockedBy": { "type": "array", "description": "UIDs currently blocking chat." },
+        "lastMessageCipher": { "type": "string", "description": "E2EE encrypted last message preview." },
+        "lastMessageType": { "type": "string", "enum": ["", "TEXT", "IMAGE", "AUDIO"] },
+        "lastMessageSenderId": { "type": "string" },
+        "lastMessageTimeMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["creatorId", "memberUids", "pinnedMessageId", "blockedBy", "createdAt", "updatedAt"]
+      "required": [
+        "creatorId", "memberUids", "pinnedMessageId", "blockedBy",
+        "lastMessageCipher", "lastMessageType", "lastMessageSenderId",
+        "lastMessageTimeMs", "createdAt", "updatedAt"
+      ]
     },
     "RoomMember": {
       "title": "RoomMember",
-      "description": "Member profile, live presence, receipts, and auto-reply settings inside a room.",
+      "description": "Member profile, public E2EE key, live presence, and read receipt state inside a room.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "displayName": { "type": "string" },
         "phoneLabel": { "type": "string" },
         "avatarBase64": { "type": "string" },
+        "e2eePublicKey": { "type": "string" },
         "online": { "type": "boolean" },
         "typing": { "type": "boolean" },
         "lastSeenMs": { "type": "integer" },
         "deliveredMs": { "type": "integer" },
         "readMs": { "type": "integer" },
         "sendReadReceipts": { "type": "boolean" },
-        "autoReplyEnabled": { "type": "boolean" },
-        "autoReplyAiEnabled": { "type": "boolean" },
-        "autoReplyText": { "type": "string" },
-        "publicMemoryCard": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId", "displayName", "phoneLabel", "avatarBase64", "online", "typing",
-        "lastSeenMs", "deliveredMs", "readMs", "sendReadReceipts",
-        "autoReplyEnabled", "autoReplyAiEnabled", "autoReplyText", "publicMemoryCard",
-        "createdAt", "updatedAt"
+        "userId", "displayName", "phoneLabel", "avatarBase64", "e2eePublicKey",
+        "online", "typing", "lastSeenMs", "deliveredMs", "readMs",
+        "sendReadReceipts", "createdAt", "updatedAt"
       ]
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "A text, photo, or voice message in a 2-person chat room.",
+      "description": "End-to-end encrypted text, photo, or voice message inside a 1-to-1 room.",
       "type": "object",
       "properties": {
         "authorUid": { "type": "string" },
         "senderId": { "type": "string" },
         "memberUids": { "type": "array" },
         "type": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO"] },
-        "text": { "type": "string" },
-        "mediaPayload": { "type": "string" },
+        "text": { "type": "string", "description": "E2EE ciphertext for message text or caption." },
+        "mediaPayload": { "type": "string", "description": "E2EE ciphertext for photo, voice note, or link preview JSON." },
         "mediaDurationMs": { "type": "integer" },
         "replyToId": { "type": "string" },
         "reactions": { "type": "object" },
@@ -104,7 +105,6 @@
         "hiddenFor": { "type": "array" },
         "deleted": { "type": "boolean" },
         "edited": { "type": "boolean" },
-        "autoReply": { "type": "boolean" },
         "clientTimeMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -112,34 +112,30 @@
       "required": [
         "authorUid", "senderId", "memberUids", "type", "text", "mediaPayload",
         "mediaDurationMs", "replyToId", "reactions", "starredBy", "hiddenFor",
-        "deleted", "edited", "autoReply", "clientTimeMs", "createdAt", "updatedAt"
+        "deleted", "edited", "clientTimeMs", "createdAt", "updatedAt"
       ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserAccount",
-      "description": "User account metadata and active room pointer."
+      "description": "Private user account root with wrapped E2EE key backup."
     },
-    "/users/{userId}/memoryItems/{itemId}": {
-      "schema": "MemoryItem",
-      "description": "Private digital profile memory items owned solely by the user."
-    },
-    "/users/{userId}/memoryMeta/{metaId}": {
-      "schema": "MemoryMeta",
-      "description": "Digital profile AI auto-learning metadata."
+    "/phoneDirectory/{phoneKey}": {
+      "schema": "PhoneDirectoryEntry",
+      "description": "Exact-phone-number lookup card for finding friends by number."
     },
     "/rooms/{roomId}": {
       "schema": "ChatRoom",
-      "description": "Private 2-person room keyed by invite code."
+      "description": "Direct 1-to-1 encrypted chat room."
     },
     "/rooms/{roomId}/members/{memberId}": {
       "schema": "RoomMember",
-      "description": "Presence, profile, read receipts, and auto-reply state for each room member."
+      "description": "Presence, profile, E2EE key, and read receipts for each room member."
     },
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": "ChatMessage",
-      "description": "Chat messages scoped to the room's paired member UIDs."
+      "description": "E2EE encrypted messages scoped to the room's paired member UIDs."
     }
   }
 }

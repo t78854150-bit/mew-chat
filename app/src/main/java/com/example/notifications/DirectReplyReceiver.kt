@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
+import com.example.crypto.E2eeCryptoManager
 import com.example.data.ChatRepository
 import com.example.data.LocalPreferencesRepository
 import com.example.data.MessageType
@@ -36,22 +37,32 @@ class DirectReplyReceiver : BroadcastReceiver() {
                     val repo = ChatRepository(appCtx)
                     val prefsRepo = LocalPreferencesRepository(appCtx)
                     val room = repo.fetchRoomOnce(roomId)
-                    if (room != null && room.memberUids.isNotEmpty()) {
-                        val nowMs = System.currentTimeMillis()
-                        val me = repo.fetchMemberOnce(roomId, uid)
-                        repo.sendMessage(
-                            roomId = roomId,
-                            memberUids = room.memberUids,
-                            type = MessageType.TEXT,
-                            text = replyText
-                        )
-                        val readTs = if (me?.sendReadReceipts != false) nowMs else null
-                        repo.updateReceipts(roomId, deliveredMs = nowMs, readMs = readTs)
-                        NotificationHelper.markDispatchedUpTo(nowMs)
-                        prefsRepo.updateLastNotifiedClientMs(nowMs)
+                    if (room != null && room.memberUids.size == 2) {
+                        val partnerUid = room.memberUids.firstOrNull { it != uid }
+                        val partner = partnerUid?.let { repo.fetchMemberOnce(roomId, it) }
+                        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(appCtx, uid)
+                        val roomKey = if (myIdentity != null && partner != null && partner.e2eePublicKey.isNotBlank()) {
+                            E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, roomId)
+                        } else null
+
+                        if (roomKey != null) {
+                            val nowMs = System.currentTimeMillis()
+                            val me = repo.fetchMemberOnce(roomId, uid)
+                            repo.sendEncryptedMessage(
+                                roomId = roomId,
+                                memberUids = room.memberUids,
+                                roomKey = roomKey,
+                                type = MessageType.TEXT,
+                                plainText = replyText
+                            )
+                            val readTs = if (me?.sendReadReceipts != false) nowMs else null
+                            repo.updateReceipts(roomId, deliveredMs = nowMs, readMs = readTs)
+                            NotificationHelper.markDispatchedUpTo(nowMs)
+                            prefsRepo.updateLastNotifiedClientMs(nowMs)
+                        }
                     }
                 }
-                NotificationHelper.cancelChatNotification(appCtx)
+                NotificationHelper.cancelChatNotification(appCtx, roomId)
             } finally {
                 pendingResult.finish()
             }

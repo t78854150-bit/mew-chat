@@ -169,6 +169,10 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleSendIntent(intent: Intent?) {
+        val notifRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
+        if (!notifRoomId.isNullOrBlank()) {
+            com.example.data.SharedIntentHandler.emitOpenRoom(notifRoomId)
+        }
         if (intent?.action == Intent.ACTION_SEND &&
             (intent.type?.startsWith("text/") == true || intent.hasExtra(Intent.EXTRA_TEXT))
         ) {

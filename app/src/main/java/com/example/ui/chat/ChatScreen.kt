@@ -13,11 +13,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -41,19 +49,25 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -62,7 +76,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -76,15 +89,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.UiState
@@ -101,6 +123,8 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     highlightMessageId: String?,
     onHighlightConsumed: () -> Unit,
+    onBack: () -> Unit,
+    onOpenContactInfo: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit
@@ -128,7 +152,6 @@ fun ChatScreen(
     val audioProgress by viewModel.audioProgress.collectAsStateWithLifecycle()
     val audioPositionMs by viewModel.audioPositionMs.collectAsStateWithLifecycle()
     val audioSpeed by viewModel.audioSpeed.collectAsStateWithLifecycle()
-    val awaySummary by viewModel.awaySummary.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val composerLinkPreview by viewModel.composerLinkPreview.collectAsStateWithLifecycle()
     val composerPreviewUrl by viewModel.composerPreviewUrl.collectAsStateWithLifecycle()
@@ -143,8 +166,7 @@ fun ChatScreen(
     var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showImageSourceDialog by remember { mutableStateOf(false) }
-    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var showAttachmentMenu by remember { mutableStateOf(false) }
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -192,6 +214,7 @@ fun ChatScreen(
 
     BackHandler {
         when {
+            showAttachmentMenu -> showAttachmentMenu = false
             inAppBrowserUrl != null -> inAppBrowserUrl = null
             activeViewOnceMessage != null -> {
                 val closing = activeViewOnceMessage
@@ -202,7 +225,7 @@ fun ChatScreen(
             pendingEditorUris.isNotEmpty() -> pendingEditorUris = emptyList()
             selectedMessageForSheet != null -> selectedMessageForSheet = null
             editingMessage != null || replyTo != null -> viewModel.cancelReplyOrEdit()
-            else -> showExitConfirmDialog = true
+            else -> onBack()
         }
     }
 
@@ -306,9 +329,9 @@ fun ChatScreen(
     }
 
     val myName = myMember?.displayName?.ifBlank { "Me" } ?: "Me"
-    val partnerName = partnerMember?.displayName?.ifBlank { "Friend" } ?: "Mew Friend"
+    val partnerName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
     val subtitle = when {
-        partnerMember == null -> "Waiting for friend…"
+        partnerMember == null -> "End-to-end encrypted"
         partnerMember?.typing == true -> "typing…"
         partnerMember?.online == true -> "Online"
         else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L, nowMs)
@@ -331,34 +354,61 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MemberAvatar(
-                            name = partnerName,
-                            avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
-                            sizeDp = 42,
-                            onlineDot = partnerMember?.online == true
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = partnerName,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("chat_back_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats")
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable(onClick = onOpenContactInfo)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("chat_header_contact_button"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MemberAvatar(
+                                name = partnerName,
+                                avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
+                                sizeDp = 40,
+                                onlineDot = partnerMember?.online == true
                             )
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (partnerMember?.online == true || partnerMember?.typing == true) {
-                                    MewOnlineGreen
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = partnerName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "End-to-end encrypted",
+                                        tint = MewOnlineGreen,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (partnerMember?.online == true || partnerMember?.typing == true) {
+                                        MewOnlineGreen
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("chat_search_button")) {
                             Icon(Icons.Default.Search, contentDescription = "Search chat")
@@ -382,25 +432,6 @@ fun ChatScreen(
                     .widthIn(max = 700.dp)
                     .align(Alignment.Center)
             ) {
-                // Waiting-for-friend banner
-                if (room != null && room.memberUids.size < 2) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
-                    ) {
-                        Text(
-                            text = "Your friend hasn't signed up yet — once they log in with their number, you'll be connected automatically.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
                 // Pinned message bar
                 val pinnedMsg = room?.pinnedMessageId?.takeIf { it.isNotBlank() }?.let { messageMap[it] }
                 if (pinnedMsg != null && !pinnedMsg.deleted && viewModel.currentUserId !in pinnedMsg.hiddenFor && !pinnedMsg.isExpiredAt(nowMs)) {
@@ -421,12 +452,6 @@ fun ChatScreen(
                     )
                 }
 
-                AwaySummaryCard(
-                    state = awaySummary,
-                    onSummarizeNow = { viewModel.summarizeAwayNow() },
-                    onDismiss = { viewModel.dismissAwayCard() }
-                )
-
                 // Messages List
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (val state = messagesState) {
@@ -434,13 +459,45 @@ fun ChatScreen(
                             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                         }
                         is UiState.Error -> {
-                            Text(
-                                text = state.message,
-                                color = MaterialTheme.colorScheme.error,
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                tonalElevation = 4.dp,
                                 modifier = Modifier
                                     .align(Alignment.Center)
                                     .padding(24.dp)
-                            )
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                                        RoundedCornerShape(22.dp)
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = state.message,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = { viewModel.retryConnection() },
+                                        shape = CircleShape,
+                                        modifier = Modifier.testTag("chat_reconnect_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Reconnect")
+                                    }
+                                }
+                            }
                         }
                         is UiState.Success -> {
                             if (visibleMessages.isEmpty()) {
@@ -449,13 +506,37 @@ fun ChatScreen(
                                         .align(Alignment.Center)
                                         .padding(24.dp),
                                     shape = RoundedCornerShape(22.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
                                 ) {
-                                    Text(
-                                        text = "Say hello to your friend 👋",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = null,
+                                                tint = MewOnlineGreen,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "End-to-End Encrypted",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MewOnlineGreen,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Text(
+                                            text = "Messages, photos, and voice notes in this chat are encrypted on your device. Say hello!",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            textAlign = TextAlign.Center,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             } else {
                                 LazyColumn(
@@ -611,6 +692,17 @@ fun ChatScreen(
                             }
                         }
                     }
+
+                    if (showAttachmentMenu) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { showAttachmentMenu = false }
+                        )
+                    }
                 }
 
                 // Smart reply suggestion chips
@@ -695,12 +787,13 @@ fun ChatScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(12.dp)
+                            .clickable(onClick = onOpenContactInfo),
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.errorContainer
                     ) {
                         Text(
-                            text = "This chat is currently blocked. Manage block status in Settings -> Profile.",
+                            text = "This chat is currently blocked. Tap here to manage block status.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(14.dp)
@@ -716,92 +809,234 @@ fun ChatScreen(
                         onSend = { viewModel.sendVoiceRecording() }
                     )
                 } else {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                RoundedCornerShape(26.dp)
-                            ),
-                        shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        tonalElevation = 4.dp
-                    ) {
-                        Row(
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        AnimatedVisibility(
+                            visible = showAttachmentMenu,
+                            enter = fadeIn(tween(150)) +
+                                expandVertically(expandFrom = Alignment.Bottom) +
+                                scaleIn(
+                                    initialScale = 0.86f,
+                                    transformOrigin = TransformOrigin(0.10f, 1f)
+                                ),
+                            exit = fadeOut(tween(120)) +
+                                shrinkVertically(shrinkTowards = Alignment.Bottom) +
+                                scaleOut(
+                                    targetScale = 0.86f,
+                                    transformOrigin = TransformOrigin(0.10f, 1f)
+                                ),
+                            modifier = Modifier
+                                .align(Alignment.Start)
+                                .padding(start = 12.dp, bottom = 4.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                                shadowElevation = 10.dp,
+                                tonalElevation = 6.dp,
+                                modifier = Modifier
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                        RoundedCornerShape(24.dp)
+                                    )
+                                    .testTag("composer_attachment_tray")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                showAttachmentMenu = false
+                                                multiPhotoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("attach_option_gallery")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(50.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(Color(0xFF7C3AED), Color(0xFFEC4899))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PhotoLibrary,
+                                                contentDescription = "Select From Gallery",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Gallery",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                showAttachmentMenu = false
+                                                if (ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.CAMERA
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                ) {
+                                                    cameraPreviewLauncher.launch(null)
+                                                } else {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("attach_option_camera")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(50.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(Color(0xFF0EA5E9), Color(0xFF10B981))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PhotoCamera,
+                                                contentDescription = "Take Photo with Camera",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Camera",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.Bottom
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    RoundedCornerShape(26.dp)
+                                ),
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            tonalElevation = 4.dp
                         ) {
-                            IconButton(
-                                onClick = { showImageSourceDialog = true },
-                                modifier = Modifier.testTag("composer_photo_button")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.Bottom
                             ) {
-                                Icon(
-                                    Icons.Default.Image,
-                                    contentDescription = "Send photos",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = composerText,
-                                onValueChange = { viewModel.onComposerChanged(it) },
-                                placeholder = { Text("Message…") },
-                                maxLines = 4,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("composer_text_input"),
-                                shape = RoundedCornerShape(20.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Color.Transparent,
-                                    unfocusedBorderColor = Color.Transparent
-                                )
-                            )
-
-                            IconButton(
-                                onClick = {
-                                    val hasMic = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasMic) {
-                                        viewModel.startVoiceRecording()
-                                    } else {
-                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .testTag("composer_mic_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Mic,
-                                    contentDescription = "Record voice message",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { viewModel.sendTextOrSaveEdit() },
-                                enabled = composerText.isNotBlank(),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (composerText.isNotBlank()) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceVariant
+                                IconButton(
+                                    onClick = { showAttachmentMenu = !showAttachmentMenu },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (showAttachmentMenu) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            else Color.Transparent
+                                        )
+                                        .testTag("composer_attach_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AttachFile,
+                                        contentDescription = "Attach media",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.rotate(35f)
                                     )
-                                    .testTag("composer_send_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send message",
-                                    tint = if (composerText.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+
+                                OutlinedTextField(
+                                    value = composerText,
+                                    onValueChange = {
+                                        if (showAttachmentMenu) showAttachmentMenu = false
+                                        viewModel.onComposerChanged(it)
+                                    },
+                                    placeholder = { Text("Message…") },
+                                    maxLines = 4,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("composer_text_input"),
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = Color.Transparent
+                                    )
                                 )
+
+                                IconButton(
+                                    onClick = {
+                                        showAttachmentMenu = false
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            viewModel.startVoiceRecording()
+                                        } else {
+                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .testTag("composer_mic_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = "Record voice message",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        showAttachmentMenu = false
+                                        viewModel.sendTextOrSaveEdit()
+                                    },
+                                    enabled = composerText.isNotBlank(),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (composerText.isNotBlank()) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .testTag("composer_send_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send message",
+                                        tint = if (composerText.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -875,68 +1110,4 @@ fun ChatScreen(
         )
     }
 
-    if (showExitConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showExitConfirmDialog = false },
-            title = { Text("Exit Mew Chat?") },
-            text = { Text("Do you want to close Mew Chat?") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showExitConfirmDialog = false
-                        (context as? Activity)?.finish()
-                    },
-                    modifier = Modifier.testTag("exit_confirm_yes")
-                ) {
-                    Text("Yes")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showExitConfirmDialog = false },
-                    modifier = Modifier.testTag("exit_confirm_no")
-                ) {
-                    Text("No")
-                }
-            }
-        )
-    }
-
-    if (showImageSourceDialog) {
-        AlertDialog(
-            onDismissRequest = { showImageSourceDialog = false },
-            title = { Text("Send Photo") },
-            text = { Text("Choose photo source.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showImageSourceDialog = false
-                        multiPhotoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    }
-                ) {
-                    Text("Select From Gallery")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showImageSourceDialog = false
-                        if (ContextCompat.checkSelfPermission(
-                                context,
-                                android.Manifest.permission.CAMERA
-                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        ) {
-                            cameraPreviewLauncher.launch(null)
-                        } else {
-                            cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
-                        }
-                    }
-                ) {
-                    Text("Take Photo with Camera")
-                }
-            }
-        )
-    }
 }

@@ -24,54 +24,32 @@ enum class MessageType {
     }
 }
 
-enum class MemoryCategory(val key: String, val labelBn: String) {
-    ABOUT("about", "About"),
-    LIKE("like", "Likes"),
-    DISLIKE("dislike", "Dislikes"),
-    WISH("wish", "Wishes"),
-    DREAM("dream", "Dreams"),
-    ROUTINE("routine", "Routine & Schedule"),
-    CALL("call", "Nicknames"),
-    STYLE("style", "Chat Style"),
-    OTHER("other", "Other");
-
-    companion object {
-        fun fromKey(key: String?): MemoryCategory =
-            entries.firstOrNull { it.key == key } ?: OTHER
-    }
-}
-
 @Keep
 @IgnoreExtraProperties
 data class UserAccount(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
-    val phoneLabel: String = "",
-    val activeRoomId: String = "",
+    val phoneNumber: String = "",
+    val phoneKey: String = "",
+    val avatarBase64: String = "",
+    val e2eePublicKey: String = "",
+    val encryptedPrivateKey: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 @Keep
 @IgnoreExtraProperties
-data class MemoryItem(
+data class PhoneDirectoryEntry(
     @DocumentId val id: String = "",
-    val category: String = "other",
-    val text: String = "",
-    val createdBy: String = "USER",
-    val privateItem: Boolean = false,
+    val userId: String = "",
+    val phoneKey: String = "",
+    val phoneNumber: String = "",
+    val displayName: String = "",
+    val avatarBase64: String = "",
+    val e2eePublicKey: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
-
-@Keep
-@IgnoreExtraProperties
-data class MemoryMeta(
-    @DocumentId val id: String = "",
-    val learnEnabled: Boolean = true,
-    val lastLearnedEpochMs: Long = 0L,
-    val lastRunEpochMs: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -83,6 +61,10 @@ data class ChatRoom(
     val memberUids: List<String> = emptyList(),
     val pinnedMessageId: String = "",
     val blockedBy: List<String> = emptyList(),
+    val lastMessageCipher: String = "",
+    val lastMessageType: String = "",
+    val lastMessageSenderId: String = "",
+    val lastMessageTimeMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -95,16 +77,13 @@ data class RoomMember(
     val displayName: String = "",
     val phoneLabel: String = "",
     val avatarBase64: String = "",
+    val e2eePublicKey: String = "",
     val online: Boolean = false,
     val typing: Boolean = false,
     val lastSeenMs: Long = 0L,
     val deliveredMs: Long = 0L,
     val readMs: Long = 0L,
     val sendReadReceipts: Boolean = true,
-    val autoReplyEnabled: Boolean = false,
-    val autoReplyAiEnabled: Boolean = false,
-    val autoReplyText: String = DEFAULT_AUTO_REPLY_TEXT,
-    val publicMemoryCard: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -141,7 +120,6 @@ data class ChatMessage(
     val hiddenFor: List<String> = emptyList(),
     val deleted: Boolean = false,
     val edited: Boolean = false,
-    val autoReply: Boolean = false,
     val clientTimeMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -168,14 +146,12 @@ data class ChatMessage(
     }
 }
 
-const val DEFAULT_AUTO_REPLY_TEXT = "I'm offline right now, I'll reply when I'm back."
-const val FIXED_PAIR_ROOM_ID = "mew_pair_8801703272675_8801708789802"
-val ALLOWED_E164_PHONES = setOf("+8801708789802", "+8801703272675")
-val ALLOWED_AUTH_EMAILS = setOf("8801708789802@mewchat.app", "8801703272675@mewchat.app")
-
 object SharedIntentHandler {
     private val _incomingSharedText = MutableStateFlow<String?>(null)
     val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
+
+    private val _pendingNotificationRoomId = MutableStateFlow<String?>(null)
+    val pendingNotificationRoomId: StateFlow<String?> = _pendingNotificationRoomId.asStateFlow()
 
     fun emitShare(text: String) {
         val trimmed = text.trim()
@@ -187,15 +163,39 @@ object SharedIntentHandler {
     fun consumeShare() {
         _incomingSharedText.value = null
     }
+
+    fun emitOpenRoom(roomId: String?) {
+        val trimmed = roomId?.trim().orEmpty()
+        if (trimmed.isNotBlank()) {
+            _pendingNotificationRoomId.value = trimmed
+        }
+    }
+
+    fun consumeOpenRoom() {
+        _pendingNotificationRoomId.value = null
+    }
 }
 
-fun normalizeBanglaPhoneToE164(raw: String): String? {
-    var digits = raw.filter { it.isDigit() }
+fun normalizePhoneToE164(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    var digits = trimmed.filter { it.isDigit() }
     if (digits.isEmpty()) return null
-    if (digits.startsWith("0")) digits = "88$digits"
-    if (digits.length == 10 && digits.startsWith("1")) digits = "880$digits"
-    val e164 = "+$digits"
-    return e164.takeIf { it.length in 11..15 }
+    if (digits.startsWith("00") && digits.length > 7) {
+        digits = digits.drop(2)
+    }
+    if (digits.startsWith("01") && digits.length == 11) {
+        digits = "88$digits"
+    } else if (digits.startsWith("1") && digits.length == 10) {
+        digits = "880$digits"
+    }
+    if (digits.length !in 7..15) return null
+    return "+$digits"
+}
+
+fun phoneToPhoneKey(rawOrE164: String): String {
+    val normalized = normalizePhoneToE164(rawOrE164)
+    return (normalized ?: rawOrE164).filter { it.isDigit() }.take(20)
 }
 
 fun phoneToAuthEmail(e164Phone: String): String {
@@ -210,3 +210,7 @@ fun authEmailToE164(email: String?): String {
     return if (digits.isNotEmpty()) "+$digits" else ""
 }
 
+fun directRoomIdFor(uidA: String, uidB: String): String {
+    val sorted = listOf(uidA.trim(), uidB.trim()).sorted()
+    return "dm_${sorted[0]}_${sorted[1]}"
+}

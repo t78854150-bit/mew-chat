@@ -410,111 +410,6 @@ fun VoiceRecordingBar(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun AwaySummaryCard(
-    state: AwaySummaryState,
-    onSummarizeNow: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val accent = MaterialTheme.colorScheme.primary
-    AnimatedVisibility(visible = state.visible) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-            tonalElevation = 4.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "${state.missedCount} new messages while you were away",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("away_card_dismiss_button")
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Dismiss summary", modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (state.urgentCount > 0) StatusChip("${state.urgentCount} Urgent", MewUrgentRed)
-                    if (state.questionCount > 0) StatusChip("${state.questionCount} Questions", MewQuestionAmber)
-                    if (state.autoRepliedCount > 0) StatusChip("${state.autoRepliedCount} Auto-replied", accent)
-                }
-
-                if (state.summaryText.isNotBlank()) {
-                    Text(
-                        text = state.summaryText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                } else {
-                    TextButton(
-                        onClick = onSummarizeNow,
-                        enabled = !state.loading,
-                        modifier = Modifier.testTag("away_summarize_button")
-                    ) {
-                        if (state.loading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                        } else {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Text("View Topic Summary")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusChip(text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.16f))
-            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
-}
 
 @Composable
 fun PinnedMessageBar(
@@ -1084,11 +979,8 @@ fun MessageBubbleRow(
                     val mutedTextColor = if (isMine) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (message.autoReply || isUrgent || isQuestion) {
+                        if (isUrgent || isQuestion) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (message.autoReply) {
-                                    TagBadge("MewChat AI · Auto-reply", if (isMine) Color.White else accent)
-                                }
                                 if (isUrgent) {
                                     TagBadge("Urgent", MewUrgentRed)
                                 }

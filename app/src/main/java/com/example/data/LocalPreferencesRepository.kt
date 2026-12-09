@@ -26,6 +26,7 @@ data class LocalSettings(
     val appLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val chatSoundsEnabled: Boolean = true,
+    val sendReadReceipts: Boolean = true,
     val disappearingTimer: DisappearingTimer = DisappearingTimer.OFF,
     val lastActiveEpochMs: Long = 0L,
     val cachedRoomId: String = "",
@@ -45,6 +46,7 @@ class LocalPreferencesRepository(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val CHAT_SOUNDS_ENABLED = booleanPreferencesKey("chat_sounds_enabled")
+        val SEND_READ_RECEIPTS = booleanPreferencesKey("send_read_receipts")
         val DISAPPEARING_TIMER = stringPreferencesKey("disappearing_timer")
         val LAST_ACTIVE_MS = longPreferencesKey("last_active_ms")
         val CACHED_ROOM_ID = stringPreferencesKey("cached_room_id")
@@ -62,6 +64,7 @@ class LocalPreferencesRepository(private val context: Context) {
             appLockEnabled = pinHash.isNotEmpty(),
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             chatSoundsEnabled = prefs[Keys.CHAT_SOUNDS_ENABLED] ?: true,
+            sendReadReceipts = prefs[Keys.SEND_READ_RECEIPTS] ?: true,
             disappearingTimer = DisappearingTimer.fromKey(prefs[Keys.DISAPPEARING_TIMER]),
             lastActiveEpochMs = prefs[Keys.LAST_ACTIVE_MS] ?: 0L,
             cachedRoomId = prefs[Keys.CACHED_ROOM_ID].orEmpty(),
@@ -94,6 +97,10 @@ class LocalPreferencesRepository(private val context: Context) {
 
     suspend fun setChatSoundsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.CHAT_SOUNDS_ENABLED] = enabled }
+    }
+
+    suspend fun setSendReadReceipts(enabled: Boolean) {
+        dataStore.edit { it[Keys.SEND_READ_RECEIPTS] = enabled }
     }
 
     suspend fun setDisappearingTimer(timer: DisappearingTimer) {

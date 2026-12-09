@@ -36,7 +36,7 @@ fun signUpWithPhoneAndPassword(
     password: String,
     confirmPassword: String,
     scope: CoroutineScope,
-    onSuccess: (displayName: String, e164Phone: String) -> Unit,
+    onSuccess: (displayName: String, e164Phone: String, password: String) -> Unit,
     onError: (String) -> Unit
 ) {
     val cleanName = displayName.trim()
@@ -44,8 +44,9 @@ fun signUpWithPhoneAndPassword(
         onError("Please enter your name.")
         return
     }
-    if (e164Phone !in ALLOWED_E164_PHONES) {
-        onError("This phone number is not authorized for Mew Chat.")
+    val validPhone = normalizePhoneToE164(e164Phone)
+    if (validPhone == null) {
+        onError("Please enter a valid phone number.")
         return
     }
     if (password.length < 6) {
@@ -57,7 +58,7 @@ fun signUpWithPhoneAndPassword(
         return
     }
 
-    val email = phoneToAuthEmail(e164Phone)
+    val email = phoneToAuthEmail(validPhone)
     scope.launch {
         try {
             val result = Firebase.auth.createUserWithEmailAndPassword(email, password).await()
@@ -69,12 +70,13 @@ fun signUpWithPhoneAndPassword(
                     }
                     user.updateProfile(profileUpdates).await()
                 }
+                runCatching { user.getIdToken(true).await() }
             }
-            onSuccess(cleanName.take(30), e164Phone)
+            onSuccess(cleanName.take(30), validPhone, password)
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseAuthUserCollisionException) {
-            Log.w(AUTH_TAG, "Account already exists for $e164Phone", e)
+            Log.w(AUTH_TAG, "Account already exists for $validPhone", e)
             onError("This phone number is already registered. Please use Login.")
         } catch (e: FirebaseAuthWeakPasswordException) {
             Log.w(AUTH_TAG, "Weak password", e)
@@ -90,11 +92,12 @@ fun signInWithPhoneAndPassword(
     e164Phone: String,
     password: String,
     scope: CoroutineScope,
-    onSuccess: (e164Phone: String) -> Unit,
+    onSuccess: (e164Phone: String, password: String) -> Unit,
     onError: (String) -> Unit
 ) {
-    if (e164Phone !in ALLOWED_E164_PHONES) {
-        onError("This phone number is not authorized for Mew Chat.")
+    val validPhone = normalizePhoneToE164(e164Phone)
+    if (validPhone == null) {
+        onError("Please enter a valid phone number.")
         return
     }
     if (password.isEmpty()) {
@@ -102,11 +105,12 @@ fun signInWithPhoneAndPassword(
         return
     }
 
-    val email = phoneToAuthEmail(e164Phone)
+    val email = phoneToAuthEmail(validPhone)
     scope.launch {
         try {
-            Firebase.auth.signInWithEmailAndPassword(email, password).await()
-            onSuccess(e164Phone)
+            val result = Firebase.auth.signInWithEmailAndPassword(email, password).await()
+            runCatching { result.user?.getIdToken(true)?.await() }
+            onSuccess(validPhone, password)
         } catch (e: CancellationException) {
             throw e
         } catch (_: FirebaseAuthInvalidUserException) {

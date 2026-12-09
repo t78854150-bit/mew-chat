@@ -20,6 +20,7 @@ import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.media.MediaUtils
+import kotlin.math.abs
 
 object AppVisibilityTracker {
     @Volatile
@@ -28,7 +29,11 @@ object AppVisibilityTracker {
     @Volatile
     var isChatScreenVisible: Boolean = false
 
-    fun isChatActiveInForeground(): Boolean = isAppForeground && isChatScreenVisible
+    @Volatile
+    var activeRoomId: String? = null
+
+    fun isRoomActiveInForeground(roomId: String): Boolean =
+        isAppForeground && isChatScreenVisible && activeRoomId == roomId
 }
 
 object NotificationHelper {
@@ -50,6 +55,9 @@ object NotificationHelper {
             lastDispatchedMaxTs = clientMs
         }
     }
+
+    private fun notificationIdForRoom(roomId: String): Int =
+        if (roomId.isBlank()) CHAT_NOTIFICATION_ID else 8000 + abs(roomId.hashCode() % 1000)
 
     val URGENT_REGEX = Regex(
         "জরুরি|জরুরী|এখনই|এক্ষুনি|তাড়াতাড়ি|বিপদ|urgent|emergency|asap|joruri|jaruri|ekhoni|ekhuni|taratari|\\bhelp\\b",
@@ -114,7 +122,7 @@ object NotificationHelper {
         return NotificationCompat.Builder(context, CHANNEL_LISTENER)
             .setSmallIcon(R.drawable.ic_mew_notif)
             .setContentTitle("Mew Chat")
-            .setContentText("Connected for instant message alerts")
+            .setContentText("End-to-end encrypted instant alerts active")
             .setContentIntent(openPendingIntent)
             .setOngoing(true)
             .setSilent(true)
@@ -212,12 +220,15 @@ object NotificationHelper {
                 }
         }
 
+        val notifId = notificationIdForRoom(roomId)
+
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROOM_ID, roomId)
         }
         val openPendingIntent = PendingIntent.getActivity(
             context,
-            0,
+            notifId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -237,7 +248,7 @@ object NotificationHelper {
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
-            101,
+            notifId + 1000,
             replyIntent,
             replyFlags
         )
@@ -271,10 +282,15 @@ object NotificationHelper {
                 .setLargeIcon(avatarBitmap ?: latestPhotoBitmap)
         }
 
-        NotificationManagerCompat.from(context).notify(CHAT_NOTIFICATION_ID, builder.build())
+        NotificationManagerCompat.from(context).notify(notifId, builder.build())
     }
 
-    fun cancelChatNotification(context: Context) {
-        NotificationManagerCompat.from(context).cancel(CHAT_NOTIFICATION_ID)
+    fun cancelChatNotification(context: Context, roomId: String? = null) {
+        val nm = NotificationManagerCompat.from(context)
+        if (!roomId.isNullOrBlank()) {
+            nm.cancel(notificationIdForRoom(roomId))
+        } else {
+            nm.cancel(CHAT_NOTIFICATION_ID)
+        }
     }
 }
