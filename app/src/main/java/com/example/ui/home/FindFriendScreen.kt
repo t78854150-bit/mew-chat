@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.chat.MemberAvatar
 import com.example.ui.theme.MewOnlineGreen
+import com.example.ui.theme.str
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,7 +86,7 @@ fun FindFriendScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Find Friend") },
+                title = { Text(str("Find Friend", "বন্ধু খুঁজুন")) },
                 navigationIcon = {
                     IconButton(
                         onClick = {
@@ -131,12 +132,15 @@ fun FindFriendScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Search by phone number",
+                            text = str("Search by phone number", "ফোন নম্বর দিয়ে খুঁজুন"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Enter your friend's registered Mew Chat mobile number (e.g. 017XXXXXXXX or +88017...).",
+                            text = str(
+                                "Enter your friend's registered Mew Chat mobile number (e.g. 017XXXXXXXX or +88017...).",
+                                "বন্ধুর Mew Chat মোবাইল নম্বর লিখুন (যেমন 017XXXXXXXX বা +88017...)।"
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -144,7 +148,7 @@ fun FindFriendScreen(
                         OutlinedTextField(
                             value = phoneInput,
                             onValueChange = { phoneInput = it },
-                            label = { Text("Phone Number") },
+                            label = { Text(str("Phone Number", "ফোন নম্বর")) },
                             placeholder = { Text("017XXXXXXXX") },
                             leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
                             keyboardOptions = KeyboardOptions(
@@ -172,7 +176,7 @@ fun FindFriendScreen(
                         ) {
                             Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Search Mew Chat", fontWeight = FontWeight.SemiBold)
+                            Text(str("Search Mew Chat", "Mew Chat-এ খুঁজুন"), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -195,7 +199,10 @@ fun FindFriendScreen(
                                     tint = MewOnlineGreen
                                 )
                                 Text(
-                                    text = "Every conversation uses unique End-to-End Encryption keys verified between your devices.",
+                                    text = str(
+                                        "Every conversation uses unique End-to-End Encryption keys verified between your devices.",
+                                        "প্রতিটি চ্যাটে আপনার ও বন্ধুর ডিভাইসের মধ্যে এন্ড-টু-এন্ড এনক্রিপশন কী সুরক্ষা থাকে।"
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -263,13 +270,19 @@ fun FindFriendScreen(
                                     )
                                 }
                                 Text(
-                                    text = "No account found for ${state.formattedPhone}",
+                                    text = str(
+                                        "No account found for ${state.formattedPhone}",
+                                        "${state.formattedPhone} নম্বরে কোনো অ্যাকাউন্ট পাওয়া যায়নি"
+                                    ),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center
                                 )
                                 Text(
-                                    text = "Ask your friend to sign up in Mew Chat with this mobile number first.",
+                                    text = str(
+                                        "Ask your friend to sign up in Mew Chat with this mobile number first.",
+                                        "আপনার বন্ধুকে আগে এই মোবাইল নম্বর দিয়ে Mew Chat-এ সাইন আপ করতে বলুন।"
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -328,7 +341,7 @@ fun FindFriendScreen(
                                                 modifier = Modifier.size(14.dp)
                                             )
                                             Text(
-                                                text = "End-to-End Encrypted Ready",
+                                                text = str("End-to-End Encrypted Ready", "এন্ড-টু-এন্ড এনক্রিপ্টেড"),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MewOnlineGreen,
                                                 fontWeight = FontWeight.SemiBold
@@ -339,7 +352,7 @@ fun FindFriendScreen(
 
                                 if (state.isSelf) {
                                     Text(
-                                        text = "This is your own registered number.",
+                                        text = str("This is your own registered number.", "এটি আপনার নিজের নিবন্ধিত নম্বর।"),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -365,7 +378,7 @@ fun FindFriendScreen(
                                                 color = Color.White
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Opening Encrypted Chat…")
+                                            Text(str("Opening Encrypted Chat…", "চ্যাট চালু হচ্ছে…"))
                                         } else {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.Send,
@@ -373,7 +386,7 @@ fun FindFriendScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Start Encrypted Chat", fontWeight = FontWeight.SemiBold)
+                                            Text(str("Start Encrypted Chat", "চ্যাট শুরু করুন"), fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }

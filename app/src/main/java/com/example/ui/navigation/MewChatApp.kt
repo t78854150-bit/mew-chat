@@ -1,6 +1,9 @@
 package com.example.ui.navigation
 
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,15 +11,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -59,6 +68,7 @@ import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessageSyncWorker
 import com.example.notifications.MewListenerService
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.LanguageSelectionScreen
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.home.ChatsListScreen
@@ -71,8 +81,12 @@ import com.example.ui.screens.GalleryScreen
 import com.example.ui.screens.OwnProfileScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.MewChatTheme
+import com.example.update.AppUpdateInfo
+import com.example.update.AppUpdateManager
+import com.example.update.UpdateDownloadStatus
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
@@ -166,10 +180,148 @@ fun MewChatApp(
         }
     }
 
-    MewChatTheme(appTheme = settings?.appTheme ?: AppThemeStyle.LIGHT) {
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    var updateDownloadStatus by remember { mutableStateOf<UpdateDownloadStatus>(UpdateDownloadStatus.Idle) }
+
+    fun startUpdateDownload(update: AppUpdateInfo) {
+        if (updateDownloadStatus is UpdateDownloadStatus.Downloading) return
+        Toast.makeText(context, "আপডেট ডাউনলোড হচ্ছে…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            AppUpdateManager.downloadAndInstallApk(appContext, update).collect { status ->
+                updateDownloadStatus = status
+                when (status) {
+                    is UpdateDownloadStatus.Installing -> {
+                        updateDismissed = true
+                        updateDownloadStatus = UpdateDownloadStatus.Idle
+                    }
+                    is UpdateDownloadStatus.Failed -> {
+                        updateDownloadStatus = UpdateDownloadStatus.Idle
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    val unknownAppsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = availableUpdate ?: return@rememberLauncherForActivityResult
+        if (AppUpdateManager.canInstallUnknownApps(appContext)) {
+            startUpdateDownload(pending)
+        } else {
+            Toast.makeText(
+                context,
+                "আপডেট ইনস্টল করতে অজানা অ্যাপ ইনস্টল অনুমতি চালু করুন।",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val update = AppUpdateManager.checkForUpdate(appContext)
+        if (update != null) {
+            availableUpdate = update
+        }
+    }
+
+    MewChatTheme(
+        appTheme = settings?.appTheme ?: AppThemeStyle.LIGHT,
+        appLanguage = settings?.appLanguage ?: AppLanguage.ENGLISH
+    ) {
         if (!splashDone || settings == null) {
             SplashScreen()
             return@MewChatTheme
+        }
+
+        if (settings.appLanguage == null) {
+            LanguageSelectionScreen(
+                onLanguageSelected = { chosen ->
+                    scope.launch { prefsRepo.setAppLanguage(chosen) }
+                }
+            )
+            return@MewChatTheme
+        }
+
+        val activeUpdate = availableUpdate
+        if (activeUpdate != null && !updateDismissed) {
+            val downloadingStatus = updateDownloadStatus as? UpdateDownloadStatus.Downloading
+            val isDownloading = downloadingStatus != null
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isDownloading) updateDismissed = true
+                },
+                title = {
+                    Text(
+                        text = "নতুন আপডেট এসেছে",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "নতুন ভার্সন (${activeUpdate.tagName}) পাওয়া গেছে। সেরা অভিজ্ঞতা ও নতুন ফিচার পেতে এখনই আপডেট করুন।"
+                        )
+                        if (downloadingStatus != null) {
+                            val progress = downloadingStatus.progressFraction
+                            if (progress != null) {
+                                val pct = (progress * 100).toInt()
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = "ডাউনলোড হচ্ছে… $pct%",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = "ডাউনলোড শুরু হচ্ছে…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (!AppUpdateManager.canInstallUnknownApps(appContext)) {
+                                Toast.makeText(
+                                    context,
+                                    "অনুগ্রহ করে অজানা অ্যাপ ইনস্টল করার অনুমতি দিন",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                runCatching {
+                                    unknownAppsLauncher.launch(
+                                        AppUpdateManager.buildUnknownAppsSettingsIntent(appContext)
+                                    )
+                                }
+                            } else {
+                                startUpdateDownload(activeUpdate)
+                            }
+                        },
+                        enabled = !isDownloading,
+                        modifier = Modifier.testTag("update_dialog_confirm_button")
+                    ) {
+                        Text("আপডেট করুন")
+                    }
+                },
+                dismissButton = {
+                    if (!isDownloading) {
+                        TextButton(
+                            onClick = { updateDismissed = true },
+                            modifier = Modifier.testTag("update_dialog_later_button")
+                        ) {
+                            Text("পরে")
+                        }
+                    }
+                }
+            )
         }
 
         if (isLocked && settings.appLockEnabled) {

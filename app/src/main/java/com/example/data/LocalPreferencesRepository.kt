@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -20,6 +21,7 @@ private val Context.mewPrefsDataStore: DataStore<Preferences> by preferencesData
 
 data class LocalSettings(
     val appTheme: AppThemeStyle = AppThemeStyle.LIGHT,
+    val appLanguage: AppLanguage? = null,
     val notificationsEnabled: Boolean = true,
     val instantNotifications: Boolean = true,
     val discreetNotifications: Boolean = false,
@@ -39,6 +41,7 @@ class LocalPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val APP_THEME = stringPreferencesKey("app_theme")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val INSTANT_NOTIFICATIONS = booleanPreferencesKey("instant_notifications")
         val DISCREET_NOTIFICATIONS = booleanPreferencesKey("discreet_notifications")
@@ -58,6 +61,7 @@ class LocalPreferencesRepository(private val context: Context) {
         val pinHash = prefs[Keys.PIN_HASH].orEmpty()
         LocalSettings(
             appTheme = AppThemeStyle.fromKey(prefs[Keys.APP_THEME]),
+            appLanguage = AppLanguage.fromCode(prefs[Keys.APP_LANGUAGE]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             instantNotifications = prefs[Keys.INSTANT_NOTIFICATIONS] ?: true,
             discreetNotifications = prefs[Keys.DISCREET_NOTIFICATIONS] ?: false,
@@ -77,6 +81,10 @@ class LocalPreferencesRepository(private val context: Context) {
 
     suspend fun setAppTheme(theme: AppThemeStyle) {
         dataStore.edit { it[Keys.APP_THEME] = theme.key }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) {
+        dataStore.edit { it[Keys.APP_LANGUAGE] = language.code }
     }
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {

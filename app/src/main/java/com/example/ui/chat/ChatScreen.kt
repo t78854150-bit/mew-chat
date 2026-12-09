@@ -115,6 +115,7 @@ import com.example.ui.media.ImageReviewEditorDialog
 import com.example.ui.media.InAppBrowserDialog
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.appChatBackgroundBrush
+import com.example.ui.theme.str
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -331,9 +332,9 @@ fun ChatScreen(
     val myName = myMember?.displayName?.ifBlank { "Me" } ?: "Me"
     val partnerName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
     val subtitle = when {
-        partnerMember == null -> "End-to-end encrypted"
-        partnerMember?.typing == true -> "typing…"
-        partnerMember?.online == true -> "Online"
+        partnerMember == null -> str("End-to-end encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড")
+        partnerMember?.typing == true -> str("typing…", "টাইপ করছে…")
+        partnerMember?.online == true -> str("Online", "অনলাইন")
         else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L, nowMs)
     }
 
@@ -494,7 +495,7 @@ fun ChatScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Reconnect")
+                                        Text(str("Reconnect", "পুনরায় সংযুক্ত হন"))
                                     }
                                 }
                             }
@@ -524,14 +525,17 @@ fun ChatScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = "End-to-End Encrypted",
+                                                text = str("End-to-End Encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড"),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = MewOnlineGreen,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }
                                         Text(
-                                            text = "Messages, photos, and voice notes in this chat are encrypted on your device. Say hello!",
+                                            text = str(
+                                                "Messages, photos, and voice notes in this chat are encrypted on your device. Say hello!",
+                                                "এই চ্যাটের মেসেজ, ছবি ও ভয়েস নোট আপনার ডিভাইসে এনক্রিপ্ট করা। কথা শুরু করুন!"
+                                            ),
                                             style = MaterialTheme.typography.bodyMedium,
                                             textAlign = TextAlign.Center,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -733,8 +737,11 @@ fun ChatScreen(
 
                 // Reply or Edit bar
                 val activeBannerTitle = when {
-                    editingMessage != null -> "Editing message"
-                    replyTo != null -> "Replying to ${if (replyTo?.senderId == viewModel.currentUserId) myName else partnerName}"
+                    editingMessage != null -> str("Editing message", "মেসেজ এডিট করছেন")
+                    replyTo != null -> str(
+                        "Replying to ${if (replyTo?.senderId == viewModel.currentUserId) myName else partnerName}",
+                        "${if (replyTo?.senderId == viewModel.currentUserId) myName else partnerName}-কে উত্তর দিচ্ছেন"
+                    )
                     else -> null
                 }
                 val activeBannerText = editingMessage?.text ?: replyTo?.previewText()
@@ -793,7 +800,10 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.errorContainer
                     ) {
                         Text(
-                            text = "This chat is currently blocked. Tap here to manage block status.",
+                            text = str(
+                                "This chat is currently blocked. Tap here to manage block status.",
+                                "এই চ্যাটটি ব্লক করা আছে। পরিবর্তন করতে এখানে ট্যাপ করুন।"
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(14.dp)
@@ -879,7 +889,7 @@ fun ChatScreen(
                                             )
                                         }
                                         Text(
-                                            text = "Gallery",
+                                            text = str("Gallery", "গ্যালারি"),
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -925,7 +935,7 @@ fun ChatScreen(
                                             )
                                         }
                                         Text(
-                                            text = "Camera",
+                                            text = str("Camera", "ক্যামেরা"),
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -979,7 +989,7 @@ fun ChatScreen(
                                         if (showAttachmentMenu) showAttachmentMenu = false
                                         viewModel.onComposerChanged(it)
                                     },
-                                    placeholder = { Text("Message…") },
+                                    placeholder = { Text(str("Message…", "মেসেজ লিখুন…")) },
                                     maxLines = 4,
                                     modifier = Modifier
                                         .weight(1f)

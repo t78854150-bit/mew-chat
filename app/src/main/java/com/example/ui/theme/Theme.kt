@@ -315,10 +315,14 @@ fun appChatBackgroundBrush(): Brush {
 @Composable
 fun MewChatTheme(
     appTheme: AppThemeStyle = AppThemeStyle.LIGHT,
+    appLanguage: AppLanguage = AppLanguage.ENGLISH,
     content: @Composable () -> Unit
 ) {
     val (colorScheme, extras) = buildThemeSpec(appTheme)
-    CompositionLocalProvider(LocalMewThemeExtras provides extras) {
+    CompositionLocalProvider(
+        LocalMewThemeExtras provides extras,
+        LocalAppLanguage provides appLanguage
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = MewTypography,

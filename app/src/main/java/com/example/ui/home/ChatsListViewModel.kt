@@ -19,7 +19,9 @@ import com.example.data.normalizePhoneToE164
 import com.example.media.ChatSoundPlayer
 import com.example.media.MediaUtils
 import com.example.notifications.MewListenerService
+import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppThemeStyle
+import com.example.ui.theme.L10n
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -255,7 +257,22 @@ class ChatsListViewModel(
     fun setAppTheme(theme: AppThemeStyle) {
         viewModelScope.launch {
             prefsRepo.setAppTheme(theme)
-            showToast("Theme changed to ${theme.label}")
+            val msg = L10n.t(
+                localSettings.value.appLanguage,
+                "Theme changed to ${theme.label}",
+                "থিম পরিবর্তন হয়েছে: ${theme.label}"
+            )
+            showToast(msg)
+        }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            prefsRepo.setAppLanguage(language)
+            showToast(
+                if (language == AppLanguage.BENGALI) "ভাষা বাংলা নির্ধারিত হয়েছে"
+                else "Language set to English"
+            )
         }
     }
 

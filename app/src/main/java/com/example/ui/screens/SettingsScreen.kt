@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -83,8 +84,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DisappearingTimer
 import com.example.ui.home.ChatsListViewModel
 import com.example.ui.lock.LockMode
+import com.example.ui.theme.AppLanguage
 import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.LocalMewThemeExtras
+import com.example.ui.theme.str
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -151,7 +154,7 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text(str("Settings", "সেটিংস")) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -180,11 +183,79 @@ fun SettingsScreen(
                 SettingsCard {
                     NavRow(
                         icon = Icons.Default.Person,
-                        title = "My Profile",
-                        subtitle = userAccount?.displayName?.ifBlank { "Edit photo & name" } ?: "Edit photo & name",
+                        title = str("My Profile", "আমার প্রোফাইল"),
+                        subtitle = userAccount?.displayName?.ifBlank { str("Edit photo & name", "ছবি ও নাম পরিবর্তন করুন") }
+                            ?: str("Edit photo & name", "ছবি ও নাম পরিবর্তন করুন"),
                         tag = "settings_nav_profile",
                         onClick = onOpenOwnProfile
                     )
+                }
+
+                // App Language Card
+                SettingsCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Translate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(str("Language · ভাষা", "ভাষা · Language"), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = str(
+                            "Switch between English and বাংলা anytime",
+                            "যেকোনো সময় বাংলা বা English বেছে নিন"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppLanguage.entries.forEach { lang ->
+                            val selected = (settings.appLanguage ?: AppLanguage.ENGLISH) == lang
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { viewModel.setAppLanguage(lang) }
+                                    .testTag("settings_language_${lang.code}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = lang.nativeName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Native Notifications & Privacy Card
@@ -194,11 +265,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Notifications & Privacy", style = MaterialTheme.typography.titleMedium)
+                        Text(str("Notifications & Privacy", "নোটিফিকেশন ও প্রাইভেসি"), style = MaterialTheme.typography.titleMedium)
                     }
                     ToggleRow(
-                        title = "Native Notifications",
-                        subtitle = "MessagingStyle alerts & inline reply",
+                        title = str("Native Notifications", "নোটিফিকেশন"),
+                        subtitle = str("MessagingStyle alerts & inline reply", "মেসেজ অ্যালার্ট ও সরাসরি রিপ্লাই"),
                         checked = settings.notificationsEnabled,
                         tag = "settings_notifications_switch",
                         onCheckedChange = { wantEnable ->
@@ -218,8 +289,8 @@ fun SettingsScreen(
                         }
                     )
                     ToggleRow(
-                        title = "Always-On Instant Alerts",
-                        subtitle = "Stay connected even when app is closed (shows quiet status bar icon)",
+                        title = str("Always-On Instant Alerts", "তাৎক্ষণিক ব্যাকগ্রাউন্ড অ্যালার্ট"),
+                        subtitle = str("Stay connected even when app is closed (shows quiet status bar icon)", "অ্যাপ বন্ধ থাকলেও দ্রুত মেসেজ অ্যালার্ট পাবেন"),
                         checked = settings.instantNotifications && settings.notificationsEnabled,
                         tag = "settings_instant_notifications_switch",
                         onCheckedChange = { wantInstant ->
@@ -230,22 +301,22 @@ fun SettingsScreen(
                         }
                     )
                     ToggleRow(
-                        title = "Discreet Lock-Screen Preview",
-                        subtitle = "Hide message text in notifications",
+                        title = str("Discreet Lock-Screen Preview", "লক-স্ক্রিন লেখা লুকান"),
+                        subtitle = str("Hide message text in notifications", "নোটিফিকেশনে মূল লেখা দেখাবে না"),
                         checked = settings.discreetNotifications,
                         tag = "settings_discreet_switch",
                         onCheckedChange = { viewModel.setDiscreetNotifications(it) }
                     )
                     ToggleRow(
-                        title = "Send Read Receipts",
-                        subtitle = "Show blue ticks when you read messages",
+                        title = str("Send Read Receipts", "রিড রিসিপ্ট (নীল টিক)"),
+                        subtitle = str("Show blue ticks when you read messages", "মেসেজ পড়লে নীল টিক দেখাবে"),
                         checked = settings.sendReadReceipts,
                         tag = "settings_read_receipts_switch",
                         onCheckedChange = { viewModel.updateGlobalReadReceipts(it) }
                     )
                     ToggleRow(
-                        title = "Chat Sounds",
-                        subtitle = "Soft chimes when typing, sending, or receiving messages",
+                        title = str("Chat Sounds", "চ্যাট সাউন্ড"),
+                        subtitle = str("Soft chimes when typing, sending, or receiving messages", "টাইপিং, মেসেজ পাঠানো ও আসায় সুন্দর সাউন্ড বাজবে"),
                         checked = settings.chatSoundsEnabled,
                         tag = "settings_chat_sounds_switch",
                         onCheckedChange = { viewModel.setChatSoundsEnabled(it) }
@@ -253,16 +324,16 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     NavRow(
                         icon = Icons.Default.NotificationsActive,
-                        title = "Notification Permission",
+                        title = str("Notification Permission", "নোটিফিকেশন অনুমতি"),
                         subtitle = when {
                             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && sysNotifAllowed ->
-                                "Allowed automatically on Android 12 or lower — tap for channel settings"
+                                str("Allowed automatically — tap for channel settings", "অনুমতি দেওয়া আছে — সেটিংস দেখতে ট্যাপ করুন")
                             sysNotifAllowed ->
-                                "Allowed — tap to open system notification settings"
+                                str("Allowed — tap to open system notification settings", "অনুমতি দেওয়া আছে — সেটিংস দেখতে ট্যাপ করুন")
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotifOnce ->
-                                "Tap to allow notification permission"
+                                str("Tap to allow notification permission", "নোটিফিকেশন অনুমতি দিতে ট্যাপ করুন")
                             else ->
-                                "Blocked in system settings — tap to enable"
+                                str("Blocked in system settings — tap to enable", "সেটিংসে বন্ধ আছে — চালু করতে ট্যাপ করুন")
                         },
                         tag = "settings_notif_permission_row",
                         onClick = {
@@ -286,8 +357,8 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     NavRow(
                         icon = Icons.Default.BatteryChargingFull,
-                        title = "Battery & Background Settings",
-                        subtitle = "Set Battery to Unrestricted so alerts arrive instantly when closed",
+                        title = str("Battery & Background Settings", "ব্যাটারি ও ব্যাকগ্রাউন্ড সেটিংস"),
+                        subtitle = str("Set Battery to Unrestricted so alerts arrive instantly when closed", "অ্যাপ বন্ধ থাকলেও দ্রুত অ্যালার্ট পেতে Unrestricted করুন"),
                         tag = "settings_battery_row",
                         onClick = {
                             val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -305,10 +376,10 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Disappearing Messages", style = MaterialTheme.typography.titleMedium)
+                        Text(str("Disappearing Messages", "অদৃশ্য মেসেজ টাইমার"), style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        text = "Automatically delete new messages you send after a set time",
+                        text = str("Automatically delete new messages you send after a set time", "নির্দিষ্ট সময় পর আপনার পাঠানো মেসেজ স্বয়ংক্রিয়ভাবে মুছে যাবে"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -355,11 +426,15 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("App Lock", style = MaterialTheme.typography.titleMedium)
+                        Text(str("App Lock", "অ্যাপ লক"), style = MaterialTheme.typography.titleMedium)
                     }
                     ToggleRow(
-                        title = "4-Digit PIN Lock",
-                        subtitle = if (settings.appLockEnabled) "Locks after 30s away" else "Protect chat with a PIN",
+                        title = str("4-Digit PIN Lock", "৪ সংখ্যার পিন লক"),
+                        subtitle = if (settings.appLockEnabled) {
+                            str("Locks after 30s away", "৩০ সেকেন্ড পর লক হবে")
+                        } else {
+                            str("Protect chat with a PIN", "পিন দিয়ে চ্যাট সুরক্ষিত রাখুন")
+                        },
                         checked = settings.appLockEnabled,
                         tag = "settings_pin_lock_switch",
                         onCheckedChange = { enable ->
@@ -372,11 +447,11 @@ fun SettingsScreen(
                             onClick = { onRequestPinFlow(LockMode.VERIFY_TO_CHANGE) },
                             modifier = Modifier.testTag("settings_change_pin_button")
                         ) {
-                            Text("Change 4-Digit PIN")
+                            Text(str("Change 4-Digit PIN", "পিন পরিবর্তন করুন"))
                         }
                         ToggleRow(
-                            title = "Biometric Unlock",
-                            subtitle = "Fingerprint or face unlock",
+                            title = str("Biometric Unlock", "বায়োমেট্রিক আনলক"),
+                            subtitle = str("Fingerprint or face unlock", "ফিঙ্গারপ্রিন্ট বা ফেস আনলক"),
                             checked = settings.biometricLockEnabled,
                             tag = "settings_biometric_switch",
                             onCheckedChange = { viewModel.setBiometricLockEnabled(it) }
@@ -391,10 +466,10 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("App Theme", style = MaterialTheme.typography.titleMedium)
+                        Text(str("App Theme", "অ্যাপ থিম"), style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        text = "Choose a mood for your entire app",
+                        text = str("Choose a mood for your entire app", "আপনার পছন্দের রঙ ও থিম বেছে নিন"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -469,7 +544,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Sign Out", fontWeight = FontWeight.SemiBold)
+                    Text(str("Sign Out", "সাইন আউট"), fontWeight = FontWeight.SemiBold)
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))

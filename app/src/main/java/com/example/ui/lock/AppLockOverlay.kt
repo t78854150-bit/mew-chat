@@ -50,6 +50,9 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.data.LocalPreferencesRepository
+import com.example.ui.theme.L10n
+import com.example.ui.theme.LocalAppLanguage
+import com.example.ui.theme.str
 import kotlinx.coroutines.launch
 
 enum class LockMode {
@@ -70,6 +73,7 @@ fun AppLockOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val appLanguage = LocalAppLanguage.current
 
     var buffer by remember(mode) { mutableStateOf("") }
     var firstPin by remember(mode) { mutableStateOf("") }
@@ -77,10 +81,14 @@ fun AppLockOverlay(
     var errorMsg by remember(mode) { mutableStateOf("") }
 
     val title = when (mode) {
-        LockMode.CREATE -> if (confirming) "Confirm your 4-digit PIN" else "Create a 4-digit PIN"
-        LockMode.VERIFY_TO_DISABLE -> "Enter current PIN to disable"
-        LockMode.VERIFY_TO_CHANGE -> "Enter current PIN"
-        LockMode.UNLOCK -> "Unlock Mew Chat"
+        LockMode.CREATE -> if (confirming) {
+            str("Confirm your 4-digit PIN", "আপনার ৪ সংখ্যার পিন নিশ্চিত করুন")
+        } else {
+            str("Create a 4-digit PIN", "৪ সংখ্যার পিন তৈরি করুন")
+        }
+        LockMode.VERIFY_TO_DISABLE -> str("Enter current PIN to disable", "লক বন্ধ করতে বর্তমান পিন দিন")
+        LockMode.VERIFY_TO_CHANGE -> str("Enter current PIN", "বর্তমান পিন দিন")
+        LockMode.UNLOCK -> str("Unlock Mew Chat", "Mew Chat আনলক করুন")
     }
 
     fun triggerBiometric() {
@@ -138,14 +146,14 @@ fun AppLockOverlay(
                     } else {
                         confirming = false
                         firstPin = ""
-                        errorMsg = "PINs didn't match. Try again."
+                        errorMsg = L10n.t(appLanguage, "PINs didn't match. Try again.", "পিন দুটি মেলেনি। আবার চেষ্টা করুন।")
                     }
                 }
                 LockMode.UNLOCK, LockMode.VERIFY_TO_DISABLE, LockMode.VERIFY_TO_CHANGE -> {
                     if (prefsRepo.verifyPin(entered)) {
                         onSuccess()
                     } else {
-                        errorMsg = "Wrong PIN"
+                        errorMsg = L10n.t(appLanguage, "Wrong PIN", "ভুল পিন")
                     }
                 }
             }
@@ -302,7 +310,7 @@ fun AppLockOverlay(
                         },
                         modifier = Modifier.testTag("lock_forgot_button")
                     ) {
-                        Text("Forgot PIN? Sign out & reset")
+                        Text(str("Forgot PIN? Sign out & reset", "পিন ভুলে গেছেন? সাইন আউট ও রিসেট"))
                     }
                 }
             }

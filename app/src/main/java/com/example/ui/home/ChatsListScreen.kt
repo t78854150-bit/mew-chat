@@ -83,6 +83,7 @@ import com.example.ui.chat.formatDayLabel
 import com.example.ui.chat.formatMessageTime
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.MewReadTickBlue
+import com.example.ui.theme.str
 
 @Composable
 fun ChatsListScreen(
@@ -179,7 +180,7 @@ fun ChatsListScreen(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "End-to-end encrypted",
+                                    text = str("End-to-end encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -209,7 +210,7 @@ fun ChatsListScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = viewModel::onSearchQueryChanged,
-                            placeholder = { Text("Search name or phone number…") },
+                            placeholder = { Text(str("Search name or phone number…", "নাম বা ফোন নম্বর দিয়ে খুঁজুন…")) },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -284,7 +285,7 @@ fun ChatsListScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Tap a friend to send shared link",
+                                    text = str("Tap a friend to send shared link", "লিঙ্ক পাঠাতে বন্ধুর চ্যাটে ট্যাপ করুন"),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -326,7 +327,10 @@ fun ChatsListScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Search phone number \"${searchQuery.trim()}\" in Mew Chat",
+                                text = str(
+                                    "Search phone number \"${searchQuery.trim()}\" in Mew Chat",
+                                    "Mew Chat-এ \"${searchQuery.trim()}\" নম্বর খুঁজুন"
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -364,7 +368,7 @@ fun ChatsListScreen(
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry")
+                                    Text(str("Retry", "আবার চেষ্টা করুন"))
                                 }
                             }
                         }
@@ -397,16 +401,26 @@ fun ChatsListScreen(
                                         )
                                     }
                                     Text(
-                                        text = if (searchQuery.isNotBlank()) "No matching chats" else "Start an encrypted chat",
+                                        text = if (searchQuery.isNotBlank()) {
+                                            str("No matching chats", "কোনো চ্যাট পাওয়া যায়নি")
+                                        } else {
+                                            str("Start an encrypted chat", "সুরক্ষিত চ্যাট শুরু করুন")
+                                        },
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
                                         text = if (searchQuery.isNotBlank()) {
-                                            "Tap below to search this number in Mew Chat."
+                                            str(
+                                                "Tap below to search this number in Mew Chat.",
+                                                "এই নম্বরে বন্ধু খুঁজতে নিচে ট্যাপ করুন।"
+                                            )
                                         } else {
-                                            "Search any friend's phone number to chat with end-to-end encryption."
+                                            str(
+                                                "Search any friend's phone number to chat with end-to-end encryption.",
+                                                "বন্ধুর ফোন নম্বর খুঁজে এন্ড-টু-এন্ড এনক্রিপ্টেড চ্যাট শুরু করুন।"
+                                            )
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -421,7 +435,7 @@ fun ChatsListScreen(
                                     ) {
                                         Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Find Friend by Number", fontWeight = FontWeight.SemiBold)
+                                        Text(str("Find Friend by Number", "নম্বর দিয়ে বন্ধু খুঁজুন"), fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -494,7 +508,7 @@ fun ChatsListScreen(
                     }
 
                     Text(
-                        text = "Exit Mew Chat?",
+                        text = str("Exit Mew Chat?", "Mew Chat থেকে বের হবেন?"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -502,7 +516,10 @@ fun ChatsListScreen(
                     )
 
                     Text(
-                        text = "Your encrypted chats remain safely synced and notifications stay active.",
+                        text = str(
+                            "Your encrypted chats remain safely synced and notifications stay active.",
+                            "আপনার এনক্রিপ্টেড চ্যাট নিরাপদ থাকবে এবং নোটিফিকেশন চালু থাকবে।"
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -522,7 +539,7 @@ fun ChatsListScreen(
                                 .height(48.dp)
                                 .testTag("exit_confirm_no")
                         ) {
-                            Text("Stay", fontWeight = FontWeight.SemiBold)
+                            Text(str("Stay", "থাকুন"), fontWeight = FontWeight.SemiBold)
                         }
 
                         Button(
@@ -546,7 +563,7 @@ fun ChatsListScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Exit", fontWeight = FontWeight.SemiBold)
+                            Text(str("Exit", "বের হন"), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -633,7 +650,7 @@ private fun ChatSummaryRow(
                         )
                     }
                     Text(
-                        text = if (item.partnerTyping) "typing…" else item.lastMessagePreview,
+                        text = if (item.partnerTyping) str("typing…", "টাইপ করছে…") else item.lastMessagePreview,
                         style = MaterialTheme.typography.bodyMedium,
                         color = when {
                             item.partnerTyping -> MewOnlineGreen

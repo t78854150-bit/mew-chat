@@ -66,12 +66,16 @@ import com.example.R
 import com.example.data.normalizePhoneToE164
 import com.example.data.signInWithPhoneAndPassword
 import com.example.data.signUpWithPhoneAndPassword
+import com.example.ui.theme.L10n
+import com.example.ui.theme.LocalAppLanguage
+import com.example.ui.theme.str
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: (displayName: String, e164Phone: String, password: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val appLanguage = LocalAppLanguage.current
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Login, 1 = Sign Up
     var displayName by remember { mutableStateOf("") }
@@ -88,21 +92,29 @@ fun AuthScreen(
         val isSignUp = selectedTab == 1
         val normalized = normalizePhoneToE164(phoneInput)
         if (normalized == null) {
-            errorMessage = "Please enter a valid phone number (e.g. 017XXXXXXXX or +88017XXXXXXXX)."
+            errorMessage = L10n.t(
+                appLanguage,
+                "Please enter a valid phone number (e.g. 017XXXXXXXX or +88017XXXXXXXX).",
+                "সঠিক ফোন নম্বর লিখুন (যেমন 017XXXXXXXX বা +88017XXXXXXXX)।"
+            )
             return
         }
 
         if (isSignUp) {
             if (displayName.trim().isEmpty()) {
-                errorMessage = "Please enter your name."
+                errorMessage = L10n.t(appLanguage, "Please enter your name.", "আপনার নাম লিখুন।")
                 return
             }
             if (passwordInput.length < 6) {
-                errorMessage = "Password must be at least 6 characters."
+                errorMessage = L10n.t(
+                    appLanguage,
+                    "Password must be at least 6 characters.",
+                    "পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।"
+                )
                 return
             }
             if (passwordInput != confirmPasswordInput) {
-                errorMessage = "Passwords do not match."
+                errorMessage = L10n.t(appLanguage, "Passwords do not match.", "পাসওয়ার্ড দুটি মিলছে না।")
                 return
             }
             isLoading = true
@@ -123,7 +135,7 @@ fun AuthScreen(
             )
         } else {
             if (passwordInput.isEmpty()) {
-                errorMessage = "Please enter your password."
+                errorMessage = L10n.t(appLanguage, "Please enter your password.", "আপনার পাসওয়ার্ড লিখুন।")
                 return
             }
             isLoading = true
@@ -208,7 +220,7 @@ fun AuthScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "End-to-End Encrypted Messenger",
+                        text = str("End-to-End Encrypted Messenger", "এন্ড-টু-এন্ড এনক্রিপ্টেড মেসেঞ্জার"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -226,7 +238,7 @@ fun AuthScreen(
                             selectedTab = 0
                             errorMessage = null
                         },
-                        text = { Text("Login") },
+                        text = { Text(str("Login", "লগইন")) },
                         modifier = Modifier.testTag("auth_tab_login")
                     )
                     Tab(
@@ -235,7 +247,7 @@ fun AuthScreen(
                             selectedTab = 1
                             errorMessage = null
                         },
-                        text = { Text("Sign Up") },
+                        text = { Text(str("Sign Up", "সাইন আপ")) },
                         modifier = Modifier.testTag("auth_tab_signup")
                     )
                 }
@@ -244,8 +256,8 @@ fun AuthScreen(
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { if (it.length <= 30) displayName = it },
-                        label = { Text("Name") },
-                        placeholder = { Text("Enter your name") },
+                        label = { Text(str("Name", "নাম")) },
+                        placeholder = { Text(str("Enter your name", "আপনার নাম লিখুন")) },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         singleLine = true,
@@ -259,7 +271,7 @@ fun AuthScreen(
                 OutlinedTextField(
                     value = phoneInput,
                     onValueChange = { if (it.length <= 20) phoneInput = it },
-                    label = { Text("Phone number") },
+                    label = { Text(str("Phone number", "ফোন নম্বর")) },
                     placeholder = { Text("017XXXXXXXX or +880...") },
                     leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
                     keyboardOptions = KeyboardOptions(
@@ -276,9 +288,12 @@ fun AuthScreen(
                 OutlinedTextField(
                     value = passwordInput,
                     onValueChange = { if (it.length <= 64) passwordInput = it },
-                    label = { Text("Password") },
+                    label = { Text(str("Password", "পাসওয়ার্ড")) },
                     placeholder = {
-                        Text(if (selectedTab == 1) "At least 6 characters" else "Enter password")
+                        Text(
+                            if (selectedTab == 1) str("At least 6 characters", "কমপক্ষে ৬ অক্ষর")
+                            else str("Enter password", "পাসওয়ার্ড লিখুন")
+                        )
                     },
                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                     trailingIcon = {
@@ -305,8 +320,8 @@ fun AuthScreen(
                     OutlinedTextField(
                         value = confirmPasswordInput,
                         onValueChange = { if (it.length <= 64) confirmPasswordInput = it },
-                        label = { Text("Confirm password") },
-                        placeholder = { Text("Re-enter password") },
+                        label = { Text(str("Confirm password", "পাসওয়ার্ড নিশ্চিত করুন")) },
+                        placeholder = { Text(str("Re-enter password", "আবার পাসওয়ার্ড লিখুন")) },
                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                         trailingIcon = {
                             IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
@@ -350,7 +365,7 @@ fun AuthScreen(
                         )
                     } else {
                         Text(
-                            text = if (selectedTab == 1) "Sign Up" else "Login",
+                            text = if (selectedTab == 1) str("Sign Up", "সাইন আপ করুন") else str("Login", "লগইন করুন"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )

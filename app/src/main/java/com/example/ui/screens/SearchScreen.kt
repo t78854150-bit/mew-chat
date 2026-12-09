@@ -52,6 +52,7 @@ import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.formatDayLabel
 import com.example.ui.chat.formatMessageTime
 import com.example.ui.theme.MewQuestionAmber
+import com.example.ui.theme.str
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,7 +87,7 @@ fun SearchScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Search Messages") },
+                title = { Text(str("Search Messages", "মেসেজ খুঁজুন")) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("search_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -116,7 +117,7 @@ fun SearchScreen(
                     value = query,
                     onValueChange = { query = it },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text("Search keywords…") },
+                    placeholder = { Text(str("Search keywords…", "শব্দ লিখে খুঁজুন…")) },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
@@ -128,7 +129,7 @@ fun SearchScreen(
                     FilterChip(
                         selected = starredOnly,
                         onClick = { starredOnly = !starredOnly },
-                        label = { Text("Starred only") },
+                        label = { Text(str("Starred only", "শুধু স্টার করা")) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.Star,
@@ -141,7 +142,7 @@ fun SearchScreen(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "${results.size} matches",
+                        text = str("${results.size} matches", "${results.size}টি পাওয়া গেছে"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -150,7 +151,7 @@ fun SearchScreen(
                 if (results.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "No matching messages found",
+                            text = str("No matching messages found", "কোনো মেসেজ পাওয়া যায়নি"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

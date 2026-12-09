@@ -42,6 +42,7 @@ import com.example.data.UiState
 import com.example.media.MediaUtils
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.chat.FullScreenPhotoDialog
+import com.example.ui.theme.str
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,7 +69,7 @@ fun GalleryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Shared Photos (${photos.size})") },
+                title = { Text(str("Shared Photos (${photos.size})", "শেয়ার করা ছবি (${photos.size})")) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("gallery_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -90,7 +91,7 @@ fun GalleryScreen(
             if (photos.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "No shared photos yet",
+                        text = str("No shared photos yet", "এখনও কোনো ছবি শেয়ার করা হয়নি"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

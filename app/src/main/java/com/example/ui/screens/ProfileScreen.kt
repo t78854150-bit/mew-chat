@@ -68,6 +68,7 @@ import com.example.ui.chat.MemberAvatar
 import com.example.ui.home.ChatsListViewModel
 import com.example.ui.media.ProfileAvatarCropDialog
 import com.example.ui.theme.MewOnlineGreen
+import com.example.ui.theme.str
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,7 +116,7 @@ fun OwnProfileScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("My Profile") },
+                title = { Text(str("My Profile", "আমার প্রোফাইল")) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("profile_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -166,13 +167,13 @@ fun OwnProfileScreen(
                         TextButton(onClick = { showSourceDialog = true }) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Change & Crop Photo")
+                            Text(str("Change & Crop Photo", "ছবি পরিবর্তন ও ক্রপ করুন"))
                         }
 
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { if (it.length <= 30) displayName = it },
-                            label = { Text("Display Name") },
+                            label = { Text(str("Display Name", "নাম")) },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
@@ -189,7 +190,7 @@ fun OwnProfileScreen(
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = accent)
                         ) {
-                            Text("Save Profile", fontWeight = FontWeight.SemiBold)
+                            Text(str("Save Profile", "প্রোফাইল সেভ করুন"), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -205,7 +206,7 @@ fun OwnProfileScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Registered Number", style = MaterialTheme.typography.titleMedium)
+                        Text(str("Registered Number", "নিবন্ধিত নম্বর"), style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = userAccount?.phoneNumber?.ifBlank { "Verified Phone" } ?: "Verified Phone",
                             style = MaterialTheme.typography.titleMedium,
@@ -223,7 +224,10 @@ fun OwnProfileScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Friends can find you in Mew Chat using this phone number. All chats are end-to-end encrypted.",
+                                text = str(
+                                    "Friends can find you in Mew Chat using this phone number. All chats are end-to-end encrypted.",
+                                    "বন্ধুরা এই নম্বর দিয়ে আপনাকে Mew Chat-এ খুঁজে পাবে। সব চ্যাট এন্ড-টু-এন্ড এনক্রিপ্টেড।"
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -248,8 +252,8 @@ fun OwnProfileScreen(
     if (showSourceDialog) {
         AlertDialog(
             onDismissRequest = { showSourceDialog = false },
-            title = { Text("Profile Photo Source") },
-            text = { Text("Choose how you want to set your profile photo.") },
+            title = { Text(str("Profile Photo Source", "প্রোফাইল ছবি বাছাই করুন")) },
+            text = { Text(str("Choose how you want to set your profile photo.", "ছবি কোথা থেকে নেবেন তা বেছে নিন।")) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -259,7 +263,7 @@ fun OwnProfileScreen(
                         )
                     }
                 ) {
-                    Text("Select From Gallery")
+                    Text(str("Select From Gallery", "গ্যালারি থেকে নিন"))
                 }
             },
             dismissButton = {
@@ -277,7 +281,7 @@ fun OwnProfileScreen(
                         }
                     }
                 ) {
-                    Text("Take Photo with Camera")
+                    Text(str("Take Photo with Camera", "ক্যামেরা দিয়ে তুলুন"))
                 }
             }
         )
@@ -301,7 +305,7 @@ fun ContactInfoScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Contact Info") },
+                title = { Text(str("Contact Info", "পরিচিতির তথ্য")) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("contact_info_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -384,10 +388,13 @@ fun ContactInfoScreen(
                                 contentDescription = null,
                                 tint = MewOnlineGreen
                             )
-                            Text("End-to-End Encryption", style = MaterialTheme.typography.titleMedium)
+                            Text(str("End-to-End Encryption", "এন্ড-টু-এন্ড এনক্রিপশন"), style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
-                            text = "Messages, photos, and voice notes are encrypted with keys held only on your and your friend's devices.",
+                            text = str(
+                                "Messages, photos, and voice notes are encrypted with keys held only on your and your friend's devices.",
+                                "মেসেজ, ছবি ও ভয়েস নোট শুধুমাত্র আপনার ও বন্ধুর ডিভাইসের সিক্রেট কী দিয়ে সুরক্ষিত।"
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -414,7 +421,7 @@ fun ContactInfoScreen(
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Copy Safety Number")
+                                Text(str("Copy Safety Number", "নিরাপত্তা কোড কপি করুন"))
                             }
                         }
                     }
@@ -435,7 +442,10 @@ fun ContactInfoScreen(
                 ) {
                     Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (isBlockedByMe) "Unblock Friend" else "Block Friend", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isBlockedByMe) str("Unblock Friend", "আনব্লক করুন") else str("Block Friend", "ব্লক করুন"),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
