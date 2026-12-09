@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -84,6 +85,7 @@ fun OwnProfileScreen(
     }
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
     var showSourceDialog by remember { mutableStateOf(false) }
+    var showNumberInfoDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -206,32 +208,33 @@ fun OwnProfileScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(str("Registered Number", "নিবন্ধিত নম্বর"), style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = str("Registered Number", "নিবন্ধিত নম্বর"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(
+                                onClick = { showNumberInfoDialog = true },
+                                modifier = Modifier.testTag("profile_number_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = str("Number info", "নম্বরের তথ্য"),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Text(
                             text = userAccount?.phoneNumber?.ifBlank { "Verified Phone" } ?: "Verified Phone",
                             style = MaterialTheme.typography.titleMedium,
                             color = accent,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = MewOnlineGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = str(
-                                    "Friends can find you in Mew Chat using this phone number. All chats are end-to-end encrypted.",
-                                    "বন্ধুরা এই নম্বর দিয়ে আপনাকে Mew Chat-এ খুঁজে পাবে। সব চ্যাট এন্ড-টু-এন্ড এনক্রিপ্টেড।"
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
                 }
             }
@@ -282,6 +285,40 @@ fun OwnProfileScreen(
                     }
                 ) {
                     Text(str("Take Photo with Camera", "ক্যামেরা দিয়ে তুলুন"))
+                }
+            }
+        )
+    }
+
+    if (showNumberInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showNumberInfoDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = MewOnlineGreen,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = str("Registered Number", "নিবন্ধিত নম্বর"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = str(
+                        "Friends can find you in Mew Chat using this phone number. All chats are end-to-end encrypted.",
+                        "বন্ধুরা এই নম্বর দিয়ে আপনাকে Mew Chat-এ খুঁজে পাবে। সব চ্যাট এন্ড-টু-এন্ড এনক্রিপ্টেড।"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showNumberInfoDialog = false }) {
+                    Text(str("Got it", "বুঝেছি"), fontWeight = FontWeight.SemiBold)
                 }
             }
         )

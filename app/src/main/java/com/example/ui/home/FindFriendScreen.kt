@@ -136,14 +136,6 @@ fun FindFriendScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = str(
-                                "Enter your friend's registered Mew Chat mobile number (e.g. 017XXXXXXXX or +88017...).",
-                                "বন্ধুর Mew Chat মোবাইল নম্বর লিখুন (যেমন 017XXXXXXXX বা +88017...)।"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
 
                         OutlinedTextField(
                             value = phoneInput,
@@ -182,33 +174,7 @@ fun FindFriendScreen(
                 }
 
                 when (val state = searchState) {
-                    PhoneSearchState.Idle -> {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MewOnlineGreen
-                                )
-                                Text(
-                                    text = str(
-                                        "Every conversation uses unique End-to-End Encryption keys verified between your devices.",
-                                        "প্রতিটি চ্যাটে আপনার ও বন্ধুর ডিভাইসের মধ্যে এন্ড-টু-এন্ড এনক্রিপশন কী সুরক্ষা থাকে।"
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+                    PhoneSearchState.Idle -> Unit
 
                     PhoneSearchState.Searching -> {
                         Box(

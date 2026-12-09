@@ -410,22 +410,17 @@ fun ChatsListScreen(
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
                                     )
-                                    Text(
-                                        text = if (searchQuery.isNotBlank()) {
-                                            str(
+                                    if (searchQuery.isNotBlank()) {
+                                        Text(
+                                            text = str(
                                                 "Tap below to search this number in Mew Chat.",
                                                 "এই নম্বরে বন্ধু খুঁজতে নিচে ট্যাপ করুন।"
-                                            )
-                                        } else {
-                                            str(
-                                                "Search any friend's phone number to chat with end-to-end encryption.",
-                                                "বন্ধুর ফোন নম্বর খুঁজে এন্ড-টু-এন্ড এনক্রিপ্টেড চ্যাট শুরু করুন।"
-                                            )
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center
-                                    )
+                                            ),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                     Button(
                                         onClick = { onOpenFindFriend(if (looksLikePhoneQuery) searchQuery.trim() else "") },
                                         shape = CircleShape,
