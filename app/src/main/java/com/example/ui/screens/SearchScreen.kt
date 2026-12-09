@@ -70,9 +70,11 @@ fun SearchScreen(
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
     val results = remember(allMessages, query, starredOnly, viewModel.currentUserId) {
         val q = query.trim().lowercase()
+        val now = System.currentTimeMillis()
         allMessages.asReversed().filter { msg ->
             !msg.deleted &&
                 viewModel.currentUserId !in msg.hiddenFor &&
+                !msg.isExpiredAt(now) &&
                 (!starredOnly || viewModel.currentUserId in msg.starredBy) &&
                 (q.isEmpty() || (msg.resolvedType() == MessageType.TEXT && msg.text.lowercase().contains(q)))
         }

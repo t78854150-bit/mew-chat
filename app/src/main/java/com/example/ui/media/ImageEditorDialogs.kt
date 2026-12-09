@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.LooksOne
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -100,13 +101,15 @@ data class EditedPhotoItem(
     val bitmap: Bitmap,
     val caption: String = "",
     val isHd: Boolean = false,
+    val isViewOnce: Boolean = false,
     val strokes: List<DrawStroke> = emptyList()
 )
 
 data class PreparedPhotoSend(
     val bitmap: Bitmap,
     val caption: String,
-    val isHd: Boolean
+    val isHd: Boolean,
+    val isViewOnce: Boolean = false
 )
 
 private enum class EditorTool { NONE, CROP, DRAW }
@@ -379,6 +382,37 @@ fun ImageReviewEditorDialog(
                                 }
                             }
 
+                            // View-Once toggle pill
+                            Surface(
+                                shape = CircleShape,
+                                color = if (currentItem.isViewOnce) MaterialTheme.colorScheme.tertiary else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        items[activeIndex] = currentItem.copy(isViewOnce = !currentItem.isViewOnce)
+                                    }
+                                    .testTag("editor_view_once_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.LooksOne,
+                                        contentDescription = "View once",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (currentItem.isViewOnce) "Once ON" else "Once",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             // Crop button
                             IconButton(
                                 onClick = {
@@ -631,7 +665,8 @@ fun ImageReviewEditorDialog(
                                         PreparedPhotoSend(
                                             bitmap = finalBmp,
                                             caption = item.caption.trim(),
-                                            isHd = item.isHd
+                                            isHd = item.isHd,
+                                            isViewOnce = item.isViewOnce
                                         )
                                     }
                                     onSend(prepared)

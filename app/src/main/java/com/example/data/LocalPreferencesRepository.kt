@@ -25,6 +25,8 @@ data class LocalSettings(
     val discreetNotifications: Boolean = false,
     val appLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
+    val chatSoundsEnabled: Boolean = true,
+    val disappearingTimer: DisappearingTimer = DisappearingTimer.OFF,
     val lastActiveEpochMs: Long = 0L,
     val cachedRoomId: String = "",
     val lastNotifiedClientMs: Long = 0L,
@@ -42,6 +44,8 @@ class LocalPreferencesRepository(private val context: Context) {
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
+        val CHAT_SOUNDS_ENABLED = booleanPreferencesKey("chat_sounds_enabled")
+        val DISAPPEARING_TIMER = stringPreferencesKey("disappearing_timer")
         val LAST_ACTIVE_MS = longPreferencesKey("last_active_ms")
         val CACHED_ROOM_ID = stringPreferencesKey("cached_room_id")
         val LAST_NOTIFIED_CLIENT_MS = longPreferencesKey("last_notified_client_ms")
@@ -57,6 +61,8 @@ class LocalPreferencesRepository(private val context: Context) {
             discreetNotifications = prefs[Keys.DISCREET_NOTIFICATIONS] ?: false,
             appLockEnabled = pinHash.isNotEmpty(),
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+            chatSoundsEnabled = prefs[Keys.CHAT_SOUNDS_ENABLED] ?: true,
+            disappearingTimer = DisappearingTimer.fromKey(prefs[Keys.DISAPPEARING_TIMER]),
             lastActiveEpochMs = prefs[Keys.LAST_ACTIVE_MS] ?: 0L,
             cachedRoomId = prefs[Keys.CACHED_ROOM_ID].orEmpty(),
             lastNotifiedClientMs = prefs[Keys.LAST_NOTIFIED_CLIENT_MS] ?: 0L,
@@ -84,6 +90,14 @@ class LocalPreferencesRepository(private val context: Context) {
 
     suspend fun setBiometricLockEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setChatSoundsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CHAT_SOUNDS_ENABLED] = enabled }
+    }
+
+    suspend fun setDisappearingTimer(timer: DisappearingTimer) {
+        dataStore.edit { it[Keys.DISAPPEARING_TIMER] = timer.key }
     }
 
     suspend fun setPin(pin: String) {

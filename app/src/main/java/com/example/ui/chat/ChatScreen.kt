@@ -82,6 +82,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
@@ -139,6 +140,7 @@ fun ChatScreen(
 
     var selectedMessageForSheet by remember { mutableStateOf<ChatMessage?>(null) }
     var fullScreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
@@ -146,6 +148,7 @@ fun ChatScreen(
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastSeenBottomMsgTs by remember { mutableLongStateOf(0L) }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
@@ -190,6 +193,11 @@ fun ChatScreen(
     BackHandler {
         when {
             inAppBrowserUrl != null -> inAppBrowserUrl = null
+            activeViewOnceMessage != null -> {
+                val closing = activeViewOnceMessage
+                activeViewOnceMessage = null
+                if (closing != null) viewModel.consumeViewOncePhoto(closing)
+            }
             fullScreenPhoto != null -> fullScreenPhoto = null
             pendingEditorUris.isNotEmpty() -> pendingEditorUris = emptyList()
             selectedMessageForSheet != null -> selectedMessageForSheet = null
@@ -231,14 +239,34 @@ fun ChatScreen(
 
     val room = (roomState as? UiState.Success)?.data
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
-    val visibleMessages = remember(allMessages, viewModel.currentUserId) {
-        allMessages.filter { viewModel.currentUserId !in it.hiddenFor }
+    val visibleMessages = remember(allMessages, viewModel.currentUserId, nowMs) {
+        allMessages.filter { viewModel.currentUserId !in it.hiddenFor && !it.isExpiredAt(nowMs) }
     }
     val messageMap = remember(allMessages) { allMessages.associateBy { it.id } }
 
     val showScrollToBottom by remember(visibleMessages.size) {
         derivedStateOf {
             visibleMessages.isNotEmpty() && listState.canScrollForward
+        }
+    }
+
+    LaunchedEffect(visibleMessages.size, listState.canScrollForward) {
+        if (!listState.canScrollForward && visibleMessages.isNotEmpty()) {
+            val latest = visibleMessages.last().clientTimeMs
+            if (latest > lastSeenBottomMsgTs) {
+                lastSeenBottomMsgTs = latest
+            }
+        }
+    }
+
+    val unreadBelowCount by remember(visibleMessages, lastSeenBottomMsgTs, showScrollToBottom) {
+        derivedStateOf {
+            if (!showScrollToBottom || lastSeenBottomMsgTs == 0L) 0
+            else visibleMessages.count {
+                it.senderId != viewModel.currentUserId &&
+                    !it.deleted &&
+                    it.clientTimeMs > lastSeenBottomMsgTs
+            }
         }
     }
 
@@ -375,7 +403,7 @@ fun ChatScreen(
 
                 // Pinned message bar
                 val pinnedMsg = room?.pinnedMessageId?.takeIf { it.isNotBlank() }?.let { messageMap[it] }
-                if (pinnedMsg != null && !pinnedMsg.deleted) {
+                if (pinnedMsg != null && !pinnedMsg.deleted && viewModel.currentUserId !in pinnedMsg.hiddenFor && !pinnedMsg.isExpiredAt(nowMs)) {
                     PinnedMessageBar(
                         message = pinnedMsg,
                         onJump = {
@@ -487,6 +515,13 @@ fun ChatScreen(
                                             },
                                             onToggleReaction = { emoji -> viewModel.toggleReaction(msg, emoji) },
                                             onImageClick = { b64, cap -> fullScreenPhoto = b64 to cap },
+                                            onOpenViewOncePhoto = { targetMsg ->
+                                                if (targetMsg.senderId == viewModel.currentUserId) {
+                                                    viewModel.showToast("View-once photo sent to friend")
+                                                } else {
+                                                    activeViewOnceMessage = targetMsg
+                                                }
+                                            },
                                             onOpenLink = { url, isVideoHint ->
                                                 LinkUtils.openSmartChatLink(context, url, isVideoHint) { webUrl ->
                                                     inAppBrowserUrl = webUrl
@@ -512,7 +547,7 @@ fun ChatScreen(
                         }
                     }
 
-                    // WhatsApp-style Scroll-to-Bottom floating button when scrolled up
+                    // WhatsApp-style Scroll-to-Bottom floating button with unread count badge when scrolled up
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showScrollToBottom,
                         enter = fadeIn(),
@@ -521,34 +556,58 @@ fun ChatScreen(
                             .align(Alignment.BottomEnd)
                             .padding(end = 14.dp, bottom = 14.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                            shadowElevation = 6.dp,
-                            tonalElevation = 4.dp,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                    CircleShape
-                                )
-                                .clickable {
-                                    scope.launch {
-                                        val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                        listState.animateScrollToItem(lastIdx)
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                shadowElevation = 6.dp,
+                                tonalElevation = 4.dp,
+                                modifier = Modifier
+                                    .padding(top = 6.dp, end = 2.dp)
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        visibleMessages.lastOrNull()?.let {
+                                            if (it.clientTimeMs > lastSeenBottomMsgTs) {
+                                                lastSeenBottomMsgTs = it.clientTimeMs
+                                            }
+                                        }
+                                        scope.launch {
+                                            val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                            listState.animateScrollToItem(lastIdx)
+                                        }
                                     }
+                                    .testTag("chat_scroll_to_bottom_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardDoubleArrowDown,
+                                        contentDescription = "Scroll to latest message",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                                .testTag("chat_scroll_to_bottom_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardDoubleArrowDown,
-                                    contentDescription = "Scroll to latest message",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                            }
+                            if (unreadBelowCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MewOnlineGreen,
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.testTag("chat_scroll_unread_badge")
+                                ) {
+                                    Text(
+                                        text = if (unreadBelowCount > 99) "99+" else unreadBelowCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -769,6 +828,7 @@ fun ChatScreen(
                 viewModel.showToast("Copied")
             },
             onTranslate = { viewModel.translateMessage(msg) },
+            onAnalyzePhoto = { viewModel.analyzePhoto(msg) },
             onSuggestReplies = { viewModel.suggestRepliesFor(msg) },
             onHideForMe = { viewModel.hideForMe(msg) },
             onDeleteForEveryone = { viewModel.deleteForEveryone(msg) }
@@ -781,6 +841,19 @@ fun ChatScreen(
             caption = caption,
             onDismiss = { fullScreenPhoto = null },
             onSaveWithFeedback = { viewModel.savePhotoOnceWithFeedback(b64) }
+        )
+    }
+
+    activeViewOnceMessage?.let { msg ->
+        FullScreenPhotoDialog(
+            base64 = msg.mediaPayload,
+            caption = msg.text,
+            isViewOnce = true,
+            onDismiss = {
+                activeViewOnceMessage = null
+                viewModel.consumeViewOncePhoto(msg)
+            },
+            onSaveWithFeedback = { "Cannot save view-once photo" }
         )
     }
 

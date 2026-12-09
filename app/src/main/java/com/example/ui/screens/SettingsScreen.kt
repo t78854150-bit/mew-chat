@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -88,6 +90,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DEFAULT_AUTO_REPLY_TEXT
+import com.example.data.DisappearingTimer
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.lock.LockMode
 import com.example.ui.theme.AppThemeStyle
@@ -277,6 +280,13 @@ fun SettingsScreen(
                         tag = "settings_read_receipts_switch",
                         onCheckedChange = { viewModel.updateReadReceipts(it) }
                     )
+                    ToggleRow(
+                        title = "Chat Sounds",
+                        subtitle = "Soft chimes when typing, sending, or receiving messages",
+                        checked = settings.chatSoundsEnabled,
+                        tag = "settings_chat_sounds_switch",
+                        onCheckedChange = { viewModel.setChatSoundsEnabled(it) }
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                     NavRow(
                         icon = Icons.Default.NotificationsActive,
@@ -323,6 +333,56 @@ fun SettingsScreen(
                             runCatching { context.startActivity(appSettingsIntent) }
                         }
                     )
+                }
+
+                // Disappearing Messages Card
+                SettingsCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Timer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Disappearing Messages", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Automatically delete new messages you send after a set time",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DisappearingTimer.entries.forEach { timer ->
+                            val selected = settings.disappearingTimer == timer
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { viewModel.setDisappearingTimer(timer) }
+                                    .testTag("settings_disappearing_${timer.key}")
+                            ) {
+                                Text(
+                                    text = timer.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // App Lock Card

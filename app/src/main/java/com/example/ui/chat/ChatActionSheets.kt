@@ -82,6 +82,7 @@ fun EmojiAndActionSheet(
     onTogglePin: () -> Unit,
     onCopy: () -> Unit,
     onTranslate: () -> Unit,
+    onAnalyzePhoto: () -> Unit = {},
     onSuggestReplies: () -> Unit,
     onHideForMe: () -> Unit,
     onDeleteForEveryone: () -> Unit
@@ -216,6 +217,21 @@ fun EmojiAndActionSheet(
                     SheetActionItem(Icons.Default.AutoAwesome, "Suggest 3 Replies (MewChat AI)", "sheet_action_suggest") {
                         onSuggestReplies(); onDismiss()
                     }
+                }
+            }
+            if (message.resolvedType() == MessageType.IMAGE && !message.isViewOncePhoto() && message.mediaPayload.isNotBlank()) {
+                SheetActionItem(Icons.Default.AutoAwesome, "Describe Photo (MewChat AI)", "sheet_action_analyze_photo") {
+                    onAnalyzePhoto(); onDismiss()
+                }
+                if (!isMine) {
+                    SheetActionItem(Icons.Default.AutoAwesome, "Suggest 3 Replies (MewChat AI)", "sheet_action_suggest_media") {
+                        onSuggestReplies(); onDismiss()
+                    }
+                }
+            }
+            if (message.resolvedType() == MessageType.AUDIO && !isMine) {
+                SheetActionItem(Icons.Default.AutoAwesome, "Suggest 3 Replies (MewChat AI)", "sheet_action_suggest_audio") {
+                    onSuggestReplies(); onDismiss()
                 }
             }
             SheetActionItem(Icons.Default.Delete, "Delete for me", "sheet_action_hide") {

@@ -11,6 +11,7 @@ import com.example.data.ChatMessage
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.DEFAULT_AUTO_REPLY_TEXT
+import com.example.data.DisappearingTimer
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
 import com.example.data.MemoryItem
@@ -18,6 +19,8 @@ import com.example.data.MemoryMeta
 import com.example.data.MessageType
 import com.example.data.RoomMember
 import com.example.data.UiState
+import com.example.data.VIEW_ONCE_MEDIA_MARKER
+import com.example.media.ChatSoundPlayer
 import com.example.media.LinkMetadataFetcher
 import com.example.media.LinkPreviewData
 import com.example.media.LinkUtils
@@ -71,6 +74,7 @@ class ChatViewModel(
 
     private val voiceRecorder = VoiceNoteRecorder(appContext)
     private val voicePlayer = VoiceNotePlayer(appContext)
+    private val soundPlayer = ChatSoundPlayer(appContext)
 
     private inline fun <T> unwrapUiState(crossinline block: () -> kotlinx.coroutines.flow.Flow<T>) =
         block()
@@ -209,7 +213,9 @@ class ChatViewModel(
     private var autoReplyInFlight = false
     private var lastSyncedPublicCard: String? = null
     private var awayCheckedOnOpen = false
+    private var lastPartnerTyping = false
     private val seenMessageIds = mutableSetOf<String>()
+    private val cleanedExpiredIds = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -218,6 +224,8 @@ class ChatViewModel(
         }
         observeIncomingSharedLinks()
         observeIncomingNotificationsAndReceipts()
+        observePartnerTypingSound()
+        startDisappearingCleanupLoop()
         observeMemoryCardSync()
     }
 
@@ -283,15 +291,73 @@ class ChatViewModel(
                                 discreet = settings.discreetNotifications
                             )
                         } else {
+                            if (isAppForeground && isChatScreenVisible && settings.chatSoundsEnabled) {
+                                soundPlayer.playReceived()
+                            }
                             NotificationHelper.markDispatchedUpTo(maxFreshTs)
                         }
                         prefsRepo.updateLastNotifiedClientMs(maxFreshTs)
                     }
                 }
 
+                cleanupExpiredMessages(list)
                 markReceipts(list, me)
             }
         }
+    }
+
+    private fun observePartnerTypingSound() {
+        viewModelScope.launch {
+            partnerMember.collect { partner ->
+                val typingNow = partner?.typing == true
+                if (typingNow && !lastPartnerTyping &&
+                    isAppForeground &&
+                    isChatScreenVisible &&
+                    localSettings.value.chatSoundsEnabled
+                ) {
+                    soundPlayer.playPartnerTyping()
+                }
+                lastPartnerTyping = typingNow
+            }
+        }
+    }
+
+    private fun startDisappearingCleanupLoop() {
+        viewModelScope.launch {
+            while (true) {
+                delay(20_000L)
+                val list = (messagesState.value as? UiState.Success)?.data.orEmpty()
+                if (list.isNotEmpty()) {
+                    cleanupExpiredMessages(list)
+                }
+            }
+        }
+    }
+
+    private fun cleanupExpiredMessages(messages: List<ChatMessage>) {
+        val now = System.currentTimeMillis()
+        val expired = messages.filter { msg ->
+            !msg.deleted &&
+                currentUserId !in msg.hiddenFor &&
+                msg.isExpiredAt(now) &&
+                msg.id !in cleanedExpiredIds
+        }
+        if (expired.isEmpty()) return
+        expired.forEach { msg ->
+            cleanedExpiredIds.add(msg.id)
+            viewModelScope.launch {
+                if (msg.senderId == currentUserId) {
+                    chatRepo.deleteForEveryone(roomId, msg.id)
+                } else {
+                    chatRepo.hideForMe(roomId, msg)
+                }
+            }
+        }
+    }
+
+    private fun computeExpireDurationArg(): Long {
+        val timerMs = localSettings.value.disappearingTimer.durationMs
+        return if (timerMs > 0L) System.currentTimeMillis() + timerMs else 0L
     }
 
     private fun markReceipts(messages: List<ChatMessage>, me: RoomMember?) {
@@ -416,7 +482,11 @@ class ChatViewModel(
     }
 
     fun onComposerChanged(value: String) {
+        val addedChars = value.length > _composerText.value.length
         _composerText.value = value
+        if (addedChars && localSettings.value.chatSoundsEnabled) {
+            soundPlayer.playTypingTick()
+        }
         scheduleComposerLinkPreviewFetch(value, immediate = false)
         typingJob?.cancel()
         viewModelScope.launch {
@@ -558,8 +628,12 @@ class ChatViewModel(
                 type = MessageType.TEXT,
                 text = text,
                 mediaPayload = payload,
+                mediaDurationMs = computeExpireDurationArg(),
                 replyToId = replyId
             ).onSuccess {
+                if (localSettings.value.chatSoundsEnabled) {
+                    soundPlayer.playSent()
+                }
                 queueOfflineAutoReply()
                 scheduleMemoryLearning()
             }.onFailure {
@@ -581,12 +655,14 @@ class ChatViewModel(
                 val b64 = MediaUtils.compressBitmapToBase64(photo.bitmap, maxDimension = maxDim, maxBytes = maxBytes)
                 if (b64.isNotBlank()) {
                     val replyId = _replyTo.value?.id.orEmpty()
+                    val durationArg = if (photo.isViewOnce) VIEW_ONCE_MEDIA_MARKER else computeExpireDurationArg()
                     chatRepo.sendMessage(
                         roomId = roomId,
                         memberUids = room.memberUids,
                         type = MessageType.IMAGE,
                         text = photo.caption,
                         mediaPayload = b64,
+                        mediaDurationMs = durationArg,
                         replyToId = replyId
                     ).onSuccess {
                         sent++
@@ -597,6 +673,9 @@ class ChatViewModel(
                 }
             }
             if (sent > 0) {
+                if (localSettings.value.chatSoundsEnabled) {
+                    soundPlayer.playSent()
+                }
                 showToast(if (photos.size == 1) "Photo sent" else "Sent $sent of ${photos.size} photos")
                 queueOfflineAutoReply()
             }
@@ -668,6 +747,9 @@ class ChatViewModel(
                 mediaDurationMs = durationMs,
                 replyToId = replyId
             ).onSuccess {
+                if (localSettings.value.chatSoundsEnabled) {
+                    soundPlayer.playSent()
+                }
                 queueOfflineAutoReply()
             }.onFailure {
                 showToast("Couldn't send voice message")
@@ -837,18 +919,80 @@ class ChatViewModel(
         }
     }
 
+    fun consumeViewOncePhoto(message: ChatMessage) {
+        if (!message.isViewOncePhoto()) return
+        if (message.senderId != currentUserId) {
+            viewModelScope.launch {
+                chatRepo.hideForMe(roomId, message)
+                    .onSuccess { showToast("View-once photo disappeared") }
+            }
+        }
+    }
+
+    fun analyzePhoto(message: ChatMessage) {
+        if (message.isViewOncePhoto() || message.mediaPayload.isBlank()) return
+        _aiBusyIds.value += message.id
+        viewModelScope.launch {
+            aiRepo.analyzePhoto(message.mediaPayload, message.text)
+                .onSuccess { desc ->
+                    _aiResults.value += (message.id to desc)
+                }
+                .onFailure {
+                    showToast(it.localizedMessage ?: "MewChat AI couldn't describe this photo")
+                }
+            _aiBusyIds.value -= message.id
+        }
+    }
+
     fun suggestRepliesFor(message: ChatMessage) {
         val all = (messagesState.value as? UiState.Success)?.data.orEmpty()
-        val recentLog = all
-            .filter { !it.deleted && currentUserId !in it.hiddenFor && it.resolvedType() == MessageType.TEXT && it.clientTimeMs <= message.clientTimeMs }
+        val windowMsgs = all
+            .filter { !it.deleted && currentUserId !in it.hiddenFor && it.clientTimeMs <= message.clientTimeMs }
             .takeLast(6)
-            .joinToString("\n") { m ->
-                val who = if (m.senderId == currentUserId) "Me: " else "Friend: "
-                who + m.text
-            }
-        if (recentLog.isBlank()) return
+        if (windowMsgs.isEmpty()) return
+
         showToast("MewChat AI is thinking…")
         viewModelScope.launch {
+            var targetExtra = _aiResults.value[message.id]
+            if (targetExtra.isNullOrBlank()) {
+                when (message.resolvedType()) {
+                    MessageType.IMAGE -> {
+                        if (!message.isViewOncePhoto() && message.mediaPayload.isNotBlank()) {
+                            aiRepo.analyzePhoto(message.mediaPayload, message.text).onSuccess { desc ->
+                                targetExtra = desc
+                                _aiResults.value += (message.id to desc)
+                            }
+                        }
+                    }
+                    MessageType.AUDIO -> {
+                        if (message.mediaPayload.isNotBlank()) {
+                            aiRepo.transcribeVoiceNote(message.mediaPayload).onSuccess { transcript ->
+                                targetExtra = transcript
+                                _aiResults.value += (message.id to transcript)
+                            }
+                        }
+                    }
+                    MessageType.TEXT -> Unit
+                }
+            }
+
+            val recentLog = windowMsgs.joinToString("\n") { m ->
+                val who = if (m.senderId == currentUserId) "Me: " else "Friend: "
+                val extra = if (m.id == message.id) targetExtra else _aiResults.value[m.id]
+                val body = when (m.resolvedType()) {
+                    MessageType.TEXT -> m.text
+                    MessageType.IMAGE -> buildString {
+                        append("[Photo")
+                        if (!extra.isNullOrBlank()) append(": $extra")
+                        append("]")
+                        if (m.text.isNotBlank()) append(" ${m.text}")
+                    }
+                    MessageType.AUDIO -> if (!extra.isNullOrBlank()) "[Voice message: $extra]" else "[Voice message]"
+                }
+                who + body
+            }
+
+            if (recentLog.isBlank()) return@launch
             aiRepo.suggestReplies(recentLog)
                 .onSuccess { chips ->
                     _replySuggestions.value = chips
@@ -1152,6 +1296,26 @@ class ChatViewModel(
         }
     }
 
+    fun setChatSoundsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setChatSoundsEnabled(enabled)
+            if (enabled) {
+                soundPlayer.playSent()
+            }
+            showToast(if (enabled) "Chat sounds on" else "Chat sounds off")
+        }
+    }
+
+    fun setDisappearingTimer(timer: DisappearingTimer) {
+        viewModelScope.launch {
+            prefsRepo.setDisappearingTimer(timer)
+            showToast(
+                if (timer == DisappearingTimer.OFF) "Disappearing messages turned off"
+                else "New messages will disappear after ${timer.label}"
+            )
+        }
+    }
+
     fun disableAppLock() {
         viewModelScope.launch {
             prefsRepo.clearPin()
@@ -1198,6 +1362,7 @@ class ChatViewModel(
         audioProgressJob?.cancel()
         voiceRecorder.stopAndDiscard()
         voicePlayer.stop()
+        soundPlayer.release()
     }
 }
 

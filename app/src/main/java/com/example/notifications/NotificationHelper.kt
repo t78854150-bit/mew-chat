@@ -167,29 +167,49 @@ object NotificationHelper {
             .build()
         val mePerson = Person.Builder().setName(myName.ifBlank { "Me" }).build()
 
-        val style = NotificationCompat.MessagingStyle(mePerson)
-            .setConversationTitle(partnerName)
+        val latestMsg = messages.last()
+        val latestPhotoBitmap = if (!discreet &&
+            latestMsg.resolvedType() == MessageType.IMAGE &&
+            !latestMsg.isViewOncePhoto() &&
+            latestMsg.mediaPayload.isNotBlank()
+        ) {
+            MediaUtils.decodeBase64Bitmap(latestMsg.mediaPayload)
+        } else null
 
-        if (discreet) {
-            val latestTs = messages.last().clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-            style.addMessage(
-                context.getString(R.string.notif_discreet_body),
-                latestTs,
-                partnerPerson
-            )
+        val style: NotificationCompat.Style = if (latestPhotoBitmap != null) {
+            val caption = latestMsg.text.trim()
+            NotificationCompat.BigPictureStyle()
+                .bigPicture(latestPhotoBitmap)
+                .bigLargeIcon(avatarBitmap)
+                .setBigContentTitle(partnerName.ifBlank { "Friend" })
+                .setSummaryText(if (caption.isNotBlank()) caption else "Sent a photo")
         } else {
-            messages.takeLast(5).forEach { msg ->
-                val body = when (msg.resolvedType()) {
-                    MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text}" else "Photo"
-                    MessageType.AUDIO -> "Voice message"
-                    MessageType.TEXT -> {
-                        val prefix = if (URGENT_REGEX.containsMatchIn(msg.text)) "Urgent: " else ""
-                        prefix + msg.text
+            NotificationCompat.MessagingStyle(mePerson)
+                .setConversationTitle(partnerName)
+                .also { msgStyle ->
+                    if (discreet) {
+                        val latestTs = latestMsg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        msgStyle.addMessage(
+                            context.getString(R.string.notif_discreet_body),
+                            latestTs,
+                            partnerPerson
+                        )
+                    } else {
+                        messages.takeLast(5).forEach { msg ->
+                            val body = when {
+                                msg.isViewOncePhoto() -> "💣 View-once photo"
+                                msg.resolvedType() == MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text}" else "Photo"
+                                msg.resolvedType() == MessageType.AUDIO -> "Voice message"
+                                else -> {
+                                    val prefix = if (URGENT_REGEX.containsMatchIn(msg.text)) "Urgent: " else ""
+                                    prefix + msg.text
+                                }
+                            }
+                            val ts = msg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            msgStyle.addMessage(body, ts, partnerPerson)
+                        }
                     }
                 }
-                val ts = msg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-                style.addMessage(body, ts, partnerPerson)
-            }
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -244,6 +264,12 @@ object NotificationHelper {
                 if (discreet) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
             )
             .addAction(replyAction)
+
+        if (latestPhotoBitmap != null) {
+            builder.setContentTitle(partnerName.ifBlank { "Friend" })
+                .setContentText(latestMsg.text.ifBlank { "Sent a photo" })
+                .setLargeIcon(avatarBitmap ?: latestPhotoBitmap)
+        }
 
         NotificationManagerCompat.from(context).notify(CHAT_NOTIFICATION_ID, builder.build())
     }

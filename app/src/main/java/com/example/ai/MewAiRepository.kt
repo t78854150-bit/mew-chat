@@ -25,6 +25,8 @@ private const val PRIMARY_CHAT_MODEL = "llama-3.3-70b-versatile"
 private const val FALLBACK_CHAT_MODEL = "llama-3.1-8b-instant"
 private const val PRIMARY_WHISPER_MODEL = "whisper-large-v3-turbo"
 private const val FALLBACK_WHISPER_MODEL = "whisper-large-v3"
+private const val PRIMARY_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
+private const val FALLBACK_VISION_MODEL = "meta-llama/llama-4-maverick-17b-128e-instruct"
 
 data class MemoryAddEntry(val category: String, val text: String)
 data class MemoryUpdateEntry(val id: String, val text: String)
@@ -190,6 +192,85 @@ class MewAiRepository {
         throw e
     } catch (e: Exception) {
         Log.e(TAG, "translateToBangla failed", e)
+        Result.failure(e)
+    }
+
+    private suspend fun executeVisionCompletion(
+        model: String,
+        base64Image: String,
+        promptText: String
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = requireGroqApiKey()
+        val contentArray = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "text")
+                put("text", promptText)
+            })
+            put(JSONObject().apply {
+                put("type", "image_url")
+                put("image_url", JSONObject().apply {
+                    put("url", "data:image/jpeg;base64,$base64Image")
+                })
+            })
+        }
+        val bodyJson = JSONObject().apply {
+            put("model", model)
+            put("messages", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", contentArray)
+                })
+            })
+            put("temperature", 0.3)
+            put("max_completion_tokens", 300)
+        }
+        val request = Request.Builder()
+            .url(CHAT_COMPLETIONS_URL)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .addHeader("Content-Type", "application/json")
+            .post(bodyJson.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val errMsg = runCatching {
+                    JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                throw GroqHttpException(response.code, errMsg.ifBlank { "Groq vision error (${response.code})" })
+            }
+            val parsed = JSONObject(raw)
+            val text = parsed.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                .orEmpty()
+            if (text.isBlank()) throw IllegalStateException("MewChat AI couldn't describe this photo.")
+            text
+        }
+    }
+
+    suspend fun analyzePhoto(base64Image: String, caption: String): Result<String> = try {
+        val prompt = buildString {
+            append("Briefly describe what is in this shared photo in 1-2 natural, helpful sentences in Bengali script. ")
+            if (caption.isNotBlank()) {
+                append("Photo caption: \"$caption\".")
+            }
+        }
+        val answer = try {
+            executeVisionCompletion(PRIMARY_VISION_MODEL, base64Image, prompt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GroqHttpException) {
+            if (e.code == 401 || e.code == 403) throw e
+            executeVisionCompletion(FALLBACK_VISION_MODEL, base64Image, prompt)
+        }
+        Result.success(answer)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "analyzePhoto failed", e)
         Result.failure(e)
     }
 

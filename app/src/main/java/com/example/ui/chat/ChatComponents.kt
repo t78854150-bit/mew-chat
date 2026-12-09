@@ -51,13 +51,16 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LooksOne
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -905,6 +908,7 @@ fun MessageBubbleRow(
     onJumpToReply: (String) -> Unit,
     onToggleReaction: (String) -> Unit,
     onImageClick: (base64: String, caption: String) -> Unit,
+    onOpenViewOncePhoto: (ChatMessage) -> Unit = {},
     onOpenLink: (url: String, isVideoHint: Boolean) -> Unit = { _, _ -> },
     onPlayAudio: () -> Unit,
     onSeekAudio: (Float) -> Unit,
@@ -917,8 +921,8 @@ fun MessageBubbleRow(
     val offsetX = remember(message.id) { Animatable(0f) }
     val triggerPx = with(LocalDensity.current) { 52.dp.toPx() }
 
-    val imageBitmap = remember(message.mediaPayload, message.type) {
-        if (message.resolvedType() == MessageType.IMAGE && !message.deleted) {
+    val imageBitmap = remember(message.mediaPayload, message.type, message.mediaDurationMs) {
+        if (message.resolvedType() == MessageType.IMAGE && !message.deleted && !message.isViewOncePhoto()) {
             MediaUtils.decodeBase64Bitmap(message.mediaPayload)
         } else null
     }
@@ -1043,7 +1047,11 @@ fun MessageBubbleRow(
                                 when (message.resolvedType()) {
                                     MessageType.IMAGE -> {
                                         if (message.mediaPayload.isNotBlank()) {
-                                            onImageClick(message.mediaPayload, message.text)
+                                            if (message.isViewOncePhoto()) {
+                                                onOpenViewOncePhoto(message)
+                                            } else {
+                                                onImageClick(message.mediaPayload, message.text)
+                                            }
                                         }
                                     }
                                     MessageType.TEXT -> {
@@ -1119,25 +1127,69 @@ fun MessageBubbleRow(
 
                         when (message.resolvedType()) {
                             MessageType.IMAGE -> {
-                                if (imageBitmap != null) {
-                                    Image(
-                                        bitmap = imageBitmap.asImageBitmap(),
-                                        contentDescription = "Shared photo",
+                                if (message.isViewOncePhoto()) {
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(215.dp)
-                                            .clip(RoundedCornerShape(12.dp)),
-                                        contentScale = ContentScale.Crop
-                                    )
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.Black.copy(alpha = if (isMine) 0.22f else 0.08f))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("view_once_photo_pill_${message.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isMine) Color.White.copy(alpha = 0.22f)
+                                                    else accent.copy(alpha = 0.16f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LooksOne,
+                                                contentDescription = "View-once photo",
+                                                tint = if (isMine) Color.White else accent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "View-once photo",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = primaryTextColor
+                                            )
+                                            Text(
+                                                text = if (isMine) "Sent · Disappears after viewing" else "Tap to view once",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = mutedTextColor
+                                            )
+                                        }
+                                    }
                                 } else {
-                                    Text("Photo unavailable", color = primaryTextColor)
-                                }
-                                if (message.text.isNotBlank()) {
-                                    Text(
-                                        text = message.text,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = primaryTextColor
-                                    )
+                                    if (imageBitmap != null) {
+                                        Image(
+                                            bitmap = imageBitmap.asImageBitmap(),
+                                            contentDescription = "Shared photo",
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(215.dp)
+                                                .clip(RoundedCornerShape(12.dp)),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Text("Photo unavailable", color = primaryTextColor)
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = primaryTextColor
+                                        )
+                                    }
                                 }
                             }
 
@@ -1357,6 +1409,14 @@ fun MessageBubbleRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (message.disappearingExpireAtMs() != null) {
+                                Icon(
+                                    imageVector = Icons.Default.Timer,
+                                    contentDescription = "Disappearing message",
+                                    tint = mutedTextColor,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                             if (currentUid in message.starredBy) {
                                 Icon(
                                     imageVector = Icons.Default.Star,
@@ -1473,6 +1533,7 @@ fun DateDividerChip(epochMs: Long) {
 fun FullScreenPhotoDialog(
     base64: String,
     caption: String = "",
+    isViewOnce: Boolean = false,
     onDismiss: () -> Unit,
     onSaveWithFeedback: suspend () -> String
 ) {
@@ -1510,6 +1571,38 @@ fun FullScreenPhotoDialog(
                 )
             }
 
+            if (isViewOnce) {
+                Surface(
+                    color = Color(0xFF0F172A).copy(alpha = 0.86f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(14.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                        .zIndex(2f)
+                        .testTag("view_once_fullscreen_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "View-once · Disappears on close",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1517,24 +1610,26 @@ fun FullScreenPhotoDialog(
                     .zIndex(2f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = {
-                        if (!isSaving) {
-                            isSaving = true
-                            scope.launch {
-                                val msg = onSaveWithFeedback()
-                                popupNotice = msg
-                                isSaving = false
+                if (!isViewOnce) {
+                    Button(
+                        onClick = {
+                            if (!isSaving) {
+                                isSaving = true
+                                scope.launch {
+                                    val msg = onSaveWithFeedback()
+                                    popupNotice = msg
+                                    isSaving = false
+                                }
                             }
-                        }
-                    },
-                    enabled = !isSaving,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.testTag("photo_save_button")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Save")
+                        },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.testTag("photo_save_button")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save")
+                    }
                 }
                 IconButton(
                     onClick = onDismiss,

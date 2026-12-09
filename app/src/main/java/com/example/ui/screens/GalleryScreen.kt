@@ -52,11 +52,14 @@ fun GalleryScreen(
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
     val photos = remember(allMessages, viewModel.currentUserId) {
+        val now = System.currentTimeMillis()
         allMessages.asReversed().filter { msg ->
             !msg.deleted &&
                 viewModel.currentUserId !in msg.hiddenFor &&
                 msg.resolvedType() == MessageType.IMAGE &&
-                msg.mediaPayload.isNotBlank()
+                msg.mediaPayload.isNotBlank() &&
+                !msg.isViewOncePhoto() &&
+                !msg.isExpiredAt(now)
         }
     }
 

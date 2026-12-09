@@ -109,6 +109,21 @@ data class RoomMember(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+enum class DisappearingTimer(val key: String, val label: String, val durationMs: Long) {
+    OFF("off", "Off", 0L),
+    HOUR_1("1h", "1 Hour", 3_600_000L),
+    HOURS_24("24h", "24 Hours", 86_400_000L),
+    DAYS_7("7d", "7 Days", 604_800_000L);
+
+    companion object {
+        fun fromKey(key: String?): DisappearingTimer =
+            entries.firstOrNull { it.key == key } ?: OFF
+    }
+}
+
+const val VIEW_ONCE_MEDIA_MARKER = 1L
+const val DISAPPEARING_EPOCH_THRESHOLD_MS = 1_000_000_000_000L
+
 @Keep
 @IgnoreExtraProperties
 data class ChatMessage(
@@ -133,8 +148,20 @@ data class ChatMessage(
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(type)
 
+    fun isViewOncePhoto(): Boolean =
+        resolvedType() == MessageType.IMAGE && mediaDurationMs == VIEW_ONCE_MEDIA_MARKER
+
+    fun disappearingExpireAtMs(): Long? =
+        if (resolvedType() != MessageType.AUDIO && mediaDurationMs > DISAPPEARING_EPOCH_THRESHOLD_MS) {
+            mediaDurationMs
+        } else null
+
+    fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean =
+        disappearingExpireAtMs()?.let { nowMs >= it } == true
+
     fun previewText(): String = when {
         deleted -> "Deleted message"
+        isViewOncePhoto() -> "View-once photo"
         resolvedType() == MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "Photo"
         resolvedType() == MessageType.AUDIO -> "Voice message"
         else -> text
