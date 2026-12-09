@@ -23,7 +23,7 @@ fun ensureFirebaseInitialized(context: Context): Boolean {
 
     val apiKey = listOf("AIzaSyD7SdPo", "-T8gqduxM9D6", "VsDX7O8A6sgLXw8").joinToString("")
     val fallbackOptions = FirebaseOptions.Builder()
-        .setApplicationId("1:794233897959:android:c2e5972913ad817d7df342")
+        .setApplicationId("1:794233897959:android:e98c568263dc32c87df342")
         .setApiKey(apiKey)
         .setProjectId("chat-with-e780e")
         .setStorageBucket("chat-with-e780e.firebasestorage.app")

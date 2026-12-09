@@ -42,8 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -85,8 +85,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
+import com.example.data.MessageType
 import com.example.data.UiState
+import com.example.media.LinkUtils
 import com.example.ui.media.ImageReviewEditorDialog
+import com.example.ui.media.InAppBrowserDialog
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.appChatBackgroundBrush
 import kotlinx.coroutines.delay
@@ -126,12 +129,17 @@ fun ChatScreen(
     val audioSpeed by viewModel.audioSpeed.collectAsStateWithLifecycle()
     val awaySummary by viewModel.awaySummary.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val composerLinkPreview by viewModel.composerLinkPreview.collectAsStateWithLifecycle()
+    val composerPreviewUrl by viewModel.composerPreviewUrl.collectAsStateWithLifecycle()
+    val isFetchingLinkPreview by viewModel.isFetchingLinkPreview.collectAsStateWithLifecycle()
+    val linkPreviewCache by viewModel.linkPreviewCache.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
 
     var selectedMessageForSheet by remember { mutableStateOf<ChatMessage?>(null) }
     var fullScreenPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showImageSourceDialog by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
@@ -181,6 +189,7 @@ fun ChatScreen(
 
     BackHandler {
         when {
+            inAppBrowserUrl != null -> inAppBrowserUrl = null
             fullScreenPhoto != null -> fullScreenPhoto = null
             pendingEditorUris.isNotEmpty() -> pendingEditorUris = emptyList()
             selectedMessageForSheet != null -> selectedMessageForSheet = null
@@ -436,6 +445,16 @@ fun ChatScreen(
                                         if (showDateDivider) {
                                             DateDividerChip(msg.clientTimeMs)
                                         }
+                                        if (!msg.deleted && msg.resolvedType() == MessageType.TEXT && msg.mediaPayload.isBlank()) {
+                                            LaunchedEffect(msg.id, msg.text) {
+                                                viewModel.ensureLinkPreviewForMessage(msg)
+                                            }
+                                        }
+                                        val fallbackPreview = remember(msg.id, msg.text, linkPreviewCache) {
+                                            if (msg.resolvedType() == MessageType.TEXT && msg.mediaPayload.isBlank()) {
+                                                LinkUtils.extractFirstUrl(msg.text)?.let { linkPreviewCache[it] }
+                                            } else null
+                                        }
                                         MessageBubbleRow(
                                             message = msg,
                                             isMine = msg.senderId == viewModel.currentUserId,
@@ -452,6 +471,7 @@ fun ChatScreen(
                                             audioPositionMs = audioPositionMs,
                                             audioSpeed = audioSpeed,
                                             isHighlighted = flashedId == msg.id,
+                                            fallbackLinkPreview = fallbackPreview,
                                             onLongPress = { selectedMessageForSheet = msg },
                                             onSwipeReply = { viewModel.startReply(msg) },
                                             onJumpToReply = { targetId ->
@@ -467,6 +487,11 @@ fun ChatScreen(
                                             },
                                             onToggleReaction = { emoji -> viewModel.toggleReaction(msg, emoji) },
                                             onImageClick = { b64, cap -> fullScreenPhoto = b64 to cap },
+                                            onOpenLink = { url, isVideoHint ->
+                                                LinkUtils.openSmartChatLink(context, url, isVideoHint) { webUrl ->
+                                                    inAppBrowserUrl = webUrl
+                                                }
+                                            },
                                             onPlayAudio = { viewModel.toggleAudioPlayback(msg) },
                                             onSeekAudio = { frac -> viewModel.seekAudio(msg, frac) },
                                             onCycleAudioSpeed = { viewModel.cycleAudioSpeed() },
@@ -598,6 +623,15 @@ fun ChatScreen(
                 }
 
                 // Blocked notice or Composer
+                if (!isRecording && (room == null || !viewModel.isChatBlocked(room))) {
+                    ComposerLinkPreviewBanner(
+                        preview = composerLinkPreview,
+                        isLoading = isFetchingLinkPreview,
+                        loadingUrl = composerPreviewUrl,
+                        onDismiss = { viewModel.dismissComposerLinkPreview() }
+                    )
+                }
+
                 if (room != null && viewModel.isChatBlocked(room)) {
                     Surface(
                         modifier = Modifier
@@ -647,7 +681,7 @@ fun ChatScreen(
                                 modifier = Modifier.testTag("composer_photo_button")
                             ) {
                                 Icon(
-                                    Icons.Default.AddPhotoAlternate,
+                                    Icons.Default.Image,
                                     contentDescription = "Send photos",
                                     tint = MaterialTheme.colorScheme.primary
                                 )
@@ -747,6 +781,13 @@ fun ChatScreen(
             caption = caption,
             onDismiss = { fullScreenPhoto = null },
             onSaveWithFeedback = { viewModel.savePhotoOnceWithFeedback(b64) }
+        )
+    }
+
+    inAppBrowserUrl?.let { targetUrl ->
+        InAppBrowserDialog(
+            initialUrl = targetUrl,
+            onDismiss = { inAppBrowserUrl = null }
         )
     }
 

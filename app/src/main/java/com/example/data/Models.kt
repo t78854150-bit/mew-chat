@@ -5,6 +5,9 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -144,7 +147,19 @@ val ALLOWED_E164_PHONES = setOf("+8801708789802", "+8801703272675")
 val ALLOWED_AUTH_EMAILS = setOf("8801708789802@mewchat.app", "8801703272675@mewchat.app")
 
 object SharedIntentHandler {
-    var pendingSharedText: String? = null
+    private val _incomingSharedText = MutableStateFlow<String?>(null)
+    val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
+
+    fun emitShare(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isNotBlank()) {
+            _incomingSharedText.value = trimmed
+        }
+    }
+
+    fun consumeShare() {
+        _incomingSharedText.value = null
+    }
 }
 
 fun normalizeBanglaPhoneToE164(raw: String): String? {

@@ -169,10 +169,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleSendIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        if (intent?.action == Intent.ACTION_SEND &&
+            (intent.type?.startsWith("text/") == true || intent.hasExtra(Intent.EXTRA_TEXT))
+        ) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
             if (!sharedText.isNullOrBlank()) {
-                com.example.data.SharedIntentHandler.pendingSharedText = sharedText.trim()
+                com.example.data.SharedIntentHandler.emitShare(sharedText)
             }
         }
     }

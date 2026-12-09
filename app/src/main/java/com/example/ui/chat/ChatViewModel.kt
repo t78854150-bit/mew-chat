@@ -18,6 +18,9 @@ import com.example.data.MemoryMeta
 import com.example.data.MessageType
 import com.example.data.RoomMember
 import com.example.data.UiState
+import com.example.media.LinkMetadataFetcher
+import com.example.media.LinkPreviewData
+import com.example.media.LinkUtils
 import com.example.media.MediaUtils
 import com.example.media.VoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
@@ -41,6 +44,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -180,6 +184,18 @@ class ChatViewModel(
     private val _isLearningMemory = MutableStateFlow(false)
     val isLearningMemory: StateFlow<Boolean> = _isLearningMemory.asStateFlow()
 
+    private val _composerLinkPreview = MutableStateFlow<LinkPreviewData?>(null)
+    val composerLinkPreview: StateFlow<LinkPreviewData?> = _composerLinkPreview.asStateFlow()
+
+    private val _composerPreviewUrl = MutableStateFlow<String?>(null)
+    val composerPreviewUrl: StateFlow<String?> = _composerPreviewUrl.asStateFlow()
+
+    private val _isFetchingLinkPreview = MutableStateFlow(false)
+    val isFetchingLinkPreview: StateFlow<Boolean> = _isFetchingLinkPreview.asStateFlow()
+
+    private val _linkPreviewCache = MutableStateFlow<Map<String, LinkPreviewData>>(emptyMap())
+    val linkPreviewCache: StateFlow<Map<String, LinkPreviewData>> = _linkPreviewCache.asStateFlow()
+
     private var isAppForeground = true
     private var isChatScreenVisible = true
     private var typingJob: Job? = null
@@ -187,6 +203,9 @@ class ChatViewModel(
     private var learnSoonJob: Job? = null
     private var recordMeterJob: Job? = null
     private var audioProgressJob: Job? = null
+    private var linkFetchJob: Job? = null
+    private var dismissedPreviewUrl: String? = null
+    private val inflightLinkUrls = mutableSetOf<String>()
     private var autoReplyInFlight = false
     private var lastSyncedPublicCard: String? = null
     private var awayCheckedOnOpen = false
@@ -196,27 +215,24 @@ class ChatViewModel(
         viewModelScope.launch {
             prefsRepo.setCachedRoomId(roomId)
             chatRepo.updatePresence(roomId, online = true, typing = false)
-            val pending = com.example.data.SharedIntentHandler.pendingSharedText
-            if (!pending.isNullOrBlank()) {
-                com.example.data.SharedIntentHandler.pendingSharedText = null
-                val room = (roomState.value as? UiState.Success)?.data
-                if (room != null && room.memberUids.isNotEmpty()) {
-                    chatRepo.sendMessage(
-                        roomId = roomId,
-                        memberUids = room.memberUids,
-                        type = MessageType.TEXT,
-                        text = pending
-                    ).onSuccess {
-                        queueOfflineAutoReply()
-                        scheduleMemoryLearning()
-                    }
-                } else {
+        }
+        observeIncomingSharedLinks()
+        observeIncomingNotificationsAndReceipts()
+        observeMemoryCardSync()
+    }
+
+    private fun observeIncomingSharedLinks() {
+        viewModelScope.launch {
+            com.example.data.SharedIntentHandler.incomingSharedText.collect { pending ->
+                if (!pending.isNullOrBlank()) {
+                    com.example.data.SharedIntentHandler.consumeShare()
+                    dismissedPreviewUrl = null
+                    _editingMessage.value = null
                     _composerText.value = pending
+                    scheduleComposerLinkPreviewFetch(pending, immediate = true)
                 }
             }
         }
-        observeIncomingNotificationsAndReceipts()
-        observeMemoryCardSync()
     }
 
     private fun observeMemoryCardSync() {
@@ -401,6 +417,7 @@ class ChatViewModel(
 
     fun onComposerChanged(value: String) {
         _composerText.value = value
+        scheduleComposerLinkPreviewFetch(value, immediate = false)
         typingJob?.cancel()
         viewModelScope.launch {
             chatRepo.updatePresence(roomId, online = true, typing = value.isNotBlank())
@@ -409,6 +426,79 @@ class ChatViewModel(
             typingJob = viewModelScope.launch {
                 delay(2000L)
                 chatRepo.updatePresence(roomId, online = true, typing = false)
+            }
+        }
+    }
+
+    private fun scheduleComposerLinkPreviewFetch(text: String, immediate: Boolean) {
+        val detectedUrl = LinkUtils.extractFirstUrl(text)
+        if (detectedUrl == null) {
+            linkFetchJob?.cancel()
+            _composerLinkPreview.value = null
+            _composerPreviewUrl.value = null
+            _isFetchingLinkPreview.value = false
+            dismissedPreviewUrl = null
+            return
+        }
+        if (detectedUrl == dismissedPreviewUrl) {
+            linkFetchJob?.cancel()
+            _composerLinkPreview.value = null
+            _composerPreviewUrl.value = null
+            _isFetchingLinkPreview.value = false
+            return
+        }
+        val existing = _composerLinkPreview.value
+        if (existing != null && existing.url == detectedUrl) return
+
+        val cached = _linkPreviewCache.value[detectedUrl]
+        if (cached != null) {
+            linkFetchJob?.cancel()
+            _composerPreviewUrl.value = detectedUrl
+            _composerLinkPreview.value = cached
+            _isFetchingLinkPreview.value = false
+            return
+        }
+
+        linkFetchJob?.cancel()
+        linkFetchJob = viewModelScope.launch {
+            if (!immediate) delay(320L)
+            _composerPreviewUrl.value = detectedUrl
+            _isFetchingLinkPreview.value = true
+            val fetched = LinkMetadataFetcher.fetchLinkPreview(detectedUrl)
+            _isFetchingLinkPreview.value = false
+            if (fetched != null &&
+                LinkUtils.extractFirstUrl(_composerText.value) == detectedUrl &&
+                dismissedPreviewUrl != detectedUrl
+            ) {
+                _composerLinkPreview.value = fetched
+                _linkPreviewCache.value = _linkPreviewCache.value + (detectedUrl to fetched)
+            }
+        }
+    }
+
+    fun dismissComposerLinkPreview() {
+        dismissedPreviewUrl = _composerLinkPreview.value?.url
+            ?: _composerPreviewUrl.value
+            ?: LinkUtils.extractFirstUrl(_composerText.value)
+        linkFetchJob?.cancel()
+        _composerLinkPreview.value = null
+        _composerPreviewUrl.value = null
+        _isFetchingLinkPreview.value = false
+    }
+
+    fun ensureLinkPreviewForMessage(message: ChatMessage) {
+        if (message.deleted || message.resolvedType() != MessageType.TEXT) return
+        if (message.mediaPayload.isNotBlank()) return
+        val url = LinkUtils.extractFirstUrl(message.text) ?: return
+        if (_linkPreviewCache.value.containsKey(url) || !inflightLinkUrls.add(url)) return
+        viewModelScope.launch {
+            try {
+                val fetched = LinkMetadataFetcher.fetchLinkPreview(url)
+                if (fetched != null) {
+                    _linkPreviewCache.value = _linkPreviewCache.value + (url to fetched)
+                }
+            } finally {
+                inflightLinkUrls.remove(url)
             }
         }
     }
@@ -423,6 +513,7 @@ class ChatViewModel(
         if (editing != null) {
             _composerText.value = ""
             _editingMessage.value = null
+            dismissComposerLinkPreview()
             viewModelScope.launch {
                 chatRepo.editMessage(roomId, editing.id, text)
                     .onSuccess {
@@ -434,17 +525,39 @@ class ChatViewModel(
         }
 
         val replyId = _replyTo.value?.id.orEmpty()
+        val detectedUrl = LinkUtils.extractFirstUrl(text)
+        val allowPreview = detectedUrl != null && detectedUrl != dismissedPreviewUrl
+        val readyPreview = if (allowPreview) {
+            _composerLinkPreview.value?.takeIf { it.url == detectedUrl }
+                ?: _linkPreviewCache.value[detectedUrl]
+        } else null
+
         _composerText.value = ""
         _replyTo.value = null
         _replySuggestions.value = emptyList()
+        linkFetchJob?.cancel()
+        _composerLinkPreview.value = null
+        _composerPreviewUrl.value = null
+        _isFetchingLinkPreview.value = false
+        dismissedPreviewUrl = null
 
         viewModelScope.launch {
             chatRepo.updatePresence(roomId, online = true, typing = false)
+            val finalPreview = readyPreview ?: if (allowPreview && detectedUrl != null) {
+                withTimeoutOrNull(2800L) {
+                    LinkMetadataFetcher.fetchLinkPreview(detectedUrl)
+                }?.also {
+                    _linkPreviewCache.value = _linkPreviewCache.value + (detectedUrl to it)
+                }
+            } else null
+
+            val payload = finalPreview?.toJson()?.take(675_000).orEmpty()
             chatRepo.sendMessage(
                 roomId = roomId,
                 memberUids = room.memberUids,
                 type = MessageType.TEXT,
                 text = text,
+                mediaPayload = payload,
                 replyToId = replyId
             ).onSuccess {
                 queueOfflineAutoReply()

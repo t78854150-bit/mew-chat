@@ -50,12 +50,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,8 +87,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -97,6 +104,8 @@ import androidx.compose.ui.zIndex
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.RoomMember
+import com.example.media.LinkPreviewData
+import com.example.media.LinkUtils
 import com.example.media.MediaUtils
 import com.example.notifications.NotificationHelper
 import com.example.ui.theme.LocalMewThemeExtras
@@ -555,6 +564,323 @@ fun PinnedMessageBar(
     }
 }
 
+@Composable
+fun ComposerLinkPreviewBanner(
+    preview: LinkPreviewData?,
+    isLoading: Boolean,
+    loadingUrl: String?,
+    onDismiss: () -> Unit
+) {
+    val visible = preview != null || (isLoading && !loadingUrl.isNullOrBlank())
+    AnimatedVisibility(visible = visible) {
+        val domainLabel = preview?.domain
+            ?: loadingUrl?.let { LinkUtils.extractCleanDomain(it) }.orEmpty()
+        val thumbBmp = remember(preview?.thumbBase64) {
+            preview?.thumbBase64?.takeIf { it.isNotBlank() }?.let { MediaUtils.decodeBase64Bitmap(it) }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                    RoundedCornerShape(16.dp)
+                )
+                .testTag("composer_link_preview_banner"),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 4.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (thumbBmp != null) {
+                        Image(
+                            bitmap = thumbBmp.asImageBitmap(),
+                            contentDescription = "Link preview thumbnail",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                        if (preview?.isVideo == true) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(4.dp)
+                                    .size(14.dp)
+                            )
+                        }
+                    } else if (isLoading && preview == null) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (preview?.isVideo == true) Icons.Default.PlayArrow else Icons.Default.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = preview?.title?.ifBlank { domainLabel }
+                            ?: "Loading link preview…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (domainLabel.isNotBlank()) {
+                        Text(
+                            text = domainLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("composer_link_preview_dismiss")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Remove link preview",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatLinkPreviewCard(
+    preview: LinkPreviewData,
+    isMine: Boolean,
+    onClick: () -> Unit
+) {
+    val thumbBmp = remember(preview.thumbBase64) {
+        preview.thumbBase64.takeIf { it.isNotBlank() }?.let { MediaUtils.decodeBase64Bitmap(it) }
+    }
+    val cardBg = if (isMine) {
+        Color.Black.copy(alpha = 0.22f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+    }
+    val titleColor = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface
+    val subColor = if (isMine) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .clickable(onClick = onClick)
+            .testTag("chat_link_preview_card")
+    ) {
+        if (thumbBmp != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(166.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = thumbBmp.asImageBitmap(),
+                    contentDescription = preview.title.ifBlank { "Shared link thumbnail" },
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                if (preview.isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Open video",
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+            }
+        } else if (preview.isVideo) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = if (isMine) 0.16f else 0.08f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (isMine) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = if (isMine) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = "Video / Reel",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (preview.title.isNotBlank()) {
+                Text(
+                    text = preview.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (preview.description.isNotBlank()) {
+                Text(
+                    text = preview.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (preview.domain.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Link,
+                        contentDescription = null,
+                        tint = titleColor.copy(alpha = 0.88f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = preview.domain,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = titleColor.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkifiedMessageText(
+    text: String,
+    primaryColor: Color,
+    linkColor: Color,
+    onOpenLink: (String) -> Unit
+) {
+    val spans = remember(text) { LinkUtils.extractUrlsWithRanges(text) }
+    if (spans.isEmpty()) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = primaryColor
+        )
+        return
+    }
+
+    val annotated = remember(text, spans, linkColor) {
+        buildAnnotatedString {
+            append(text)
+            spans.forEach { span ->
+                addLink(
+                    clickable = LinkAnnotation.Clickable(
+                        tag = "url",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium
+                            )
+                        ),
+                        linkInteractionListener = {
+                            onOpenLink(span.normalizedUrl)
+                        }
+                    ),
+                    start = span.start,
+                    end = span.endExclusive
+                )
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge.copy(color = primaryColor)
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MessageBubbleRow(
@@ -573,11 +899,13 @@ fun MessageBubbleRow(
     audioPositionMs: Long,
     audioSpeed: Float,
     isHighlighted: Boolean,
+    fallbackLinkPreview: LinkPreviewData? = null,
     onLongPress: () -> Unit,
     onSwipeReply: () -> Unit,
     onJumpToReply: (String) -> Unit,
     onToggleReaction: (String) -> Unit,
     onImageClick: (base64: String, caption: String) -> Unit,
+    onOpenLink: (url: String, isVideoHint: Boolean) -> Unit = { _, _ -> },
     onPlayAudio: () -> Unit,
     onSeekAudio: (Float) -> Unit,
     onCycleAudioSpeed: () -> Unit,
@@ -592,6 +920,16 @@ fun MessageBubbleRow(
     val imageBitmap = remember(message.mediaPayload, message.type) {
         if (message.resolvedType() == MessageType.IMAGE && !message.deleted) {
             MediaUtils.decodeBase64Bitmap(message.mediaPayload)
+        } else null
+    }
+    val linkPreview = remember(message.mediaPayload, fallbackLinkPreview, message.type, message.deleted) {
+        if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
+            LinkPreviewData.fromJson(message.mediaPayload) ?: fallbackLinkPreview
+        } else null
+    }
+    val firstUrl = remember(message.text, message.type, message.deleted) {
+        if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
+            LinkUtils.extractFirstUrl(message.text)
         } else null
     }
 
@@ -701,8 +1039,24 @@ fun MessageBubbleRow(
                     .then(highlightBorder)
                     .combinedClickable(
                         onClick = {
-                            if (message.resolvedType() == MessageType.IMAGE && !message.deleted && message.mediaPayload.isNotBlank()) {
-                                onImageClick(message.mediaPayload, message.text)
+                            if (!message.deleted) {
+                                when (message.resolvedType()) {
+                                    MessageType.IMAGE -> {
+                                        if (message.mediaPayload.isNotBlank()) {
+                                            onImageClick(message.mediaPayload, message.text)
+                                        }
+                                    }
+                                    MessageType.TEXT -> {
+                                        val targetUrl = linkPreview?.url ?: firstUrl
+                                        if (!targetUrl.isNullOrBlank()) {
+                                            onOpenLink(
+                                                targetUrl,
+                                                linkPreview?.isVideo ?: LinkUtils.isVideoOrReelUrl(targetUrl)
+                                            )
+                                        }
+                                    }
+                                    MessageType.AUDIO -> Unit
+                                }
                             }
                         },
                         onLongClick = { if (!message.deleted) onLongPress() }
@@ -959,11 +1313,26 @@ fun MessageBubbleRow(
                             }
 
                             MessageType.TEXT -> {
-                                Text(
-                                    text = message.text,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = primaryTextColor
-                                )
+                                if (linkPreview != null) {
+                                    ChatLinkPreviewCard(
+                                        preview = linkPreview,
+                                        isMine = isMine,
+                                        onClick = { onOpenLink(linkPreview.url, linkPreview.isVideo) }
+                                    )
+                                }
+                                if (message.text.isNotBlank()) {
+                                    LinkifiedMessageText(
+                                        text = message.text,
+                                        primaryColor = primaryTextColor,
+                                        linkColor = if (isMine) Color(0xFFBAE6FD) else accent,
+                                        onOpenLink = { url ->
+                                            onOpenLink(
+                                                url,
+                                                linkPreview?.isVideo == true || LinkUtils.isVideoOrReelUrl(url)
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
 
