@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -115,6 +116,7 @@ import com.example.R
 import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.MessageType
+import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.media.LinkUtils
 import com.example.ui.media.ImageReviewEditorDialog
@@ -139,6 +141,7 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isOnline by NetworkMonitor.observeIsOnline(context).collectAsStateWithLifecycle()
 
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
@@ -397,6 +400,9 @@ fun ChatScreen(
     }
 
     val myName = myMember?.displayName?.ifBlank { "Me" } ?: "Me"
+    val myAvatarBase64 = remember(myMember, viewModel) {
+        myMember?.avatarBase64?.ifBlank { null } ?: viewModel.fallbackOwnAvatar()
+    }
     val partnerName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
     val subtitle = when {
         partnerMember == null -> str("End-to-end encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড")
@@ -551,6 +557,37 @@ fun ChatScreen(
                     .widthIn(max = 700.dp)
                     .align(Alignment.Center)
             ) {
+                AnimatedVisibility(visible = !isOnline) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_offline_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = str(
+                                    "You are offline — messages will send once connected",
+                                    "আপনি অফলাইনে আছেন — সংযোগ পেলে মেসেজ চলে যাবে"
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
                 // Pinned message bar
                 val pinnedMsg = room?.pinnedMessageId?.takeIf { it.isNotBlank() }?.let { messageMap[it] }
                 if (pinnedMsg != null && !pinnedMsg.deleted && viewModel.currentUserId !in pinnedMsg.hiddenFor && !pinnedMsg.isExpiredAt(nowMs)) {
@@ -691,6 +728,7 @@ fun ChatScreen(
                                             isMine = msg.senderId == viewModel.currentUserId,
                                             partnerMember = partnerMember,
                                             myName = myName,
+                                            myAvatarBase64 = myAvatarBase64,
                                             partnerName = partnerName,
                                             currentUid = viewModel.currentUserId,
                                             repliedMessage = msg.replyToId.takeIf { it.isNotBlank() }?.let { messageMap[it] },

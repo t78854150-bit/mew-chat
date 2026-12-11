@@ -30,11 +30,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -76,6 +78,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.NetworkMonitor
 import com.example.data.SharedIntentHandler
 import com.example.data.UiState
 import com.example.ui.chat.MemberAvatar
@@ -94,6 +97,7 @@ fun ChatsListScreen(
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val isOnline by NetworkMonitor.observeIsOnline(context).collectAsStateWithLifecycle()
     val chatItemsState by viewModel.chatItemsState.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val userAccount by viewModel.userAccountFlow.collectAsStateWithLifecycle()
@@ -259,6 +263,46 @@ fun ChatsListScreen(
                     .fillMaxSize()
                     .widthIn(max = 700.dp)
             ) {
+                AnimatedVisibility(visible = !isOnline) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .testTag("chats_offline_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = str("You are offline", "আপনি অফলাইনে আছেন"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = str(
+                                        "Showing cached chats. New messages wait and send automatically once online.",
+                                        "সংরক্ষিত চ্যাট দেখানো হচ্ছে। নতুন মেসেজ দিলে নেট ফিরলে অটো চলে যাবে।"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (!pendingSharedText.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -631,18 +675,27 @@ private fun ChatSummaryRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (item.lastMessageIsMine && item.lastMessageTimeMs > 0L && !item.partnerTyping) {
-                        val icon = if (item.lastMessageRead || item.lastMessageDelivered) {
-                            Icons.Default.DoneAll
+                        if (item.room.isPendingSync) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Waiting for connection",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
                         } else {
-                            Icons.Default.Done
+                            val icon = if (item.lastMessageRead || item.lastMessageDelivered) {
+                                Icons.Default.DoneAll
+                            } else {
+                                Icons.Default.Done
+                            }
+                            val tint = if (item.lastMessageRead) MewReadTickBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
-                        val tint = if (item.lastMessageRead) MewReadTickBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(15.dp)
-                        )
                     }
                     Text(
                         text = if (item.partnerTyping) str("typing…", "টাইপ করছে…") else item.lastMessagePreview,

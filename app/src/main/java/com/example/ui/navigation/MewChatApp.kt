@@ -58,6 +58,7 @@ import com.example.data.CallRepository
 import com.example.data.ChatRepository
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
+import com.example.data.NetworkMonitor
 import com.example.data.SharedIntentHandler
 import com.example.data.UiState
 import com.example.data.UserAccount
@@ -68,6 +69,8 @@ import com.example.firebase.ensureFirebaseInitialized
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.MessageSyncWorker
 import com.example.notifications.MewListenerService
+import com.example.notifications.NotificationHelper
+import com.example.notifications.PushTriggerClient
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.LanguageSelectionScreen
 import com.example.ui.call.CallOverlayHost
@@ -93,11 +96,14 @@ import com.example.update.AppUpdateManager
 import com.example.update.UpdateDownloadStatus
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 const val ROUTE_CHATS = "chats"
 const val ROUTE_FIND_FRIEND = "find_friend?phone={phone}"
@@ -153,6 +159,7 @@ fun MewChatApp(
     val chatRepo = remember(appContext) { ChatRepository(appContext) }
     val callRepo = remember(appContext) { CallRepository(appContext) }
     val aiRepo = remember { MewAiRepository() }
+    val isOnline by NetworkMonitor.observeIsOnline(appContext).collectAsStateWithLifecycle()
 
     val settingsState = produceState<LocalSettings?>(initialValue = null, key1 = prefsRepo) {
         prefsRepo.settingsFlow.collect { value = it }
@@ -490,6 +497,22 @@ fun MewChatApp(
                             MessageSyncWorker.schedule(appContext)
                         }
 
+                        LaunchedEffect(user.uid, isOnline, sessionReady) {
+                            if (!sessionReady || !isOnline) return@LaunchedEffect
+                            val firestoreDb = FirebaseFirestore.getInstance(
+                                appContext.getString(R.string.firestore_database_id)
+                            )
+                            runCatching {
+                                val fcmToken = FirebaseMessaging.getInstance().token.await()
+                                if (!fcmToken.isNullOrBlank()) {
+                                    chatRepo.syncFcmToken(fcmToken)
+                                }
+                            }
+                            runCatching {
+                                PushTriggerClient.flushPendingMessagePushes(appContext, firestoreDb)
+                            }
+                        }
+
                         LaunchedEffect(
                             appContext,
                             user.uid,
@@ -509,12 +532,21 @@ fun MewChatApp(
                         var highlightMessageId by remember { mutableStateOf<String?>(null) }
                         val navController = rememberNavController()
                         val pendingNotifRoom by SharedIntentHandler.pendingNotificationRoomId.collectAsStateWithLifecycle()
+                        val pendingCallAction by SharedIntentHandler.pendingCallAction.collectAsStateWithLifecycle()
 
                         LaunchedEffect(pendingNotifRoom) {
                             val targetRoom = pendingNotifRoom ?: return@LaunchedEffect
                             SharedIntentHandler.consumeOpenRoom()
                             navController.navigate("chat/${Uri.encode(targetRoom)}") {
                                 launchSingleTop = true
+                            }
+                        }
+
+                        LaunchedEffect(pendingCallAction) {
+                            val (targetCallId, action) = pendingCallAction ?: return@LaunchedEffect
+                            SharedIntentHandler.consumeCallAction()
+                            if (action == NotificationHelper.CALL_ACTION_ACCEPT) {
+                                callVm.acceptCallById(targetCallId)
                             }
                         }
 
@@ -719,6 +751,8 @@ fun MewChatApp(
                                                 rooms.forEach { r ->
                                                     chatRepo.updatePresence(r.id, online = false, typing = false)
                                                 }
+                                                chatRepo.clearFcmToken()
+                                                prefsRepo.clearCachedUserAccount()
                                                 prefsRepo.setCachedRoomId("")
                                                 signOutUser(scope)
                                             }

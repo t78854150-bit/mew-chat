@@ -20,6 +20,8 @@ import com.example.data.CallStatus
 import com.example.data.CallType
 import com.example.data.ChatRepository
 import com.example.data.UserAccount
+import com.example.notifications.NotificationHelper
+import com.example.notifications.PushTriggerClient
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +79,8 @@ class CallViewModel(
     val agoraError: StateFlow<String?> = agoraEngine.engineError
 
     private val dismissedCallIds = mutableSetOf<String>()
+    private val markedRingedIds = mutableSetOf<String>()
+    private var pendingAutoAcceptCallId: String? = null
     private var joinedCallId: String? = null
     private var ringtone: Ringtone? = null
     private var toneGenerator: ToneGenerator? = null
@@ -131,14 +135,31 @@ class CallViewModel(
             CallStatus.RINGING -> {
                 if (isCaller) {
                     stopIncomingRingtone()
-                    startOutgoingRingbackAndTimeout(call)
+                    if (call.ringedAtMs > 0L) {
+                        startOutgoingRingback(call)
+                    } else {
+                        stopOutgoingRingback()
+                    }
+                    startRingTimeout(call)
                     ensureJoinedAgora(call, isVideo)
                 } else {
-                    startIncomingRingtone()
+                    if (call.ringedAtMs <= 0L && markedRingedIds.add(call.id)) {
+                        viewModelScope.launch {
+                            callRepo.markCallRinging(call.id)
+                        }
+                    }
+                    if (pendingAutoAcceptCallId == call.id) {
+                        pendingAutoAcceptCallId = null
+                        NotificationHelper.cancelCallNotification(appContext, call.id)
+                        acceptIncomingCall()
+                    } else {
+                        startIncomingRingtone()
+                    }
                 }
             }
 
             CallStatus.ACCEPTED -> {
+                NotificationHelper.cancelCallNotification(appContext, call.id)
                 stopIncomingRingtone()
                 stopOutgoingRingback()
                 ringTimeoutJob?.cancel()
@@ -147,12 +168,16 @@ class CallViewModel(
             }
 
             CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED -> {
+                NotificationHelper.cancelCallNotification(appContext, call.id)
                 stopAllTones()
                 ringTimeoutJob?.cancel()
                 durationTimerJob?.cancel()
                 agoraEngine.destroy()
                 joinedCallId = null
                 dismissedCallIds.add(call.id)
+                if (pendingAutoAcceptCallId == call.id) {
+                    pendingAutoAcceptCallId = null
+                }
                 viewModelScope.launch {
                     delay(1400L)
                     if (_activeCall.value?.id == call.id) {
@@ -213,15 +238,39 @@ class CallViewModel(
                 callType = request.callType
             ).onSuccess { session ->
                 handleTrackedCallUpdate(session)
+                viewModelScope.launch {
+                    PushTriggerClient.sendCallPush(
+                        roomId = session.roomId,
+                        recipientUid = request.partnerUid,
+                        senderName = myName,
+                        callId = session.id,
+                        callType = request.callType,
+                        channelName = session.channelName
+                    )
+                }
             }.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Couldn't start call"
             }
         }
     }
 
+    fun acceptCallById(callId: String) {
+        if (callId.isBlank()) return
+        NotificationHelper.cancelCallNotification(appContext, callId)
+        val current = _activeCall.value
+        if (current != null && current.id == callId) {
+            if (current.calleeId == currentUserId && current.resolvedStatus() == CallStatus.RINGING) {
+                acceptIncomingCall()
+            }
+        } else {
+            pendingAutoAcceptCallId = callId
+        }
+    }
+
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
         if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
+        NotificationHelper.cancelCallNotification(appContext, call.id)
         stopIncomingRingtone()
         viewModelScope.launch {
             callRepo.acceptCall(call.id).onFailure { err ->
@@ -233,6 +282,7 @@ class CallViewModel(
     fun declineIncomingCall() {
         val call = _activeCall.value ?: return
         if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
+        NotificationHelper.cancelCallNotification(appContext, call.id)
         stopAllTones()
         dismissedCallIds.add(call.id)
         viewModelScope.launch {
@@ -242,6 +292,7 @@ class CallViewModel(
 
     fun endOrCancelCall() {
         val call = _activeCall.value ?: return
+        NotificationHelper.cancelCallNotification(appContext, call.id)
         stopAllTones()
         ringTimeoutJob?.cancel()
         durationTimerJob?.cancel()
@@ -254,6 +305,13 @@ class CallViewModel(
             when {
                 status == CallStatus.RINGING && call.callerId == currentUserId -> {
                     callRepo.cancelOrMissRingingCall(call.id, asMissed = false)
+                    val myName = myAccountProvider()?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
+                    PushTriggerClient.sendCallCancelPush(
+                        roomId = call.roomId,
+                        recipientUid = call.calleeId,
+                        senderName = myName,
+                        callId = call.id
+                    )
                 }
                 status == CallStatus.RINGING && call.calleeId == currentUserId -> {
                     callRepo.declineCall(call.id)
@@ -295,32 +353,41 @@ class CallViewModel(
         _statusBanner.value = null
     }
 
-    private fun startOutgoingRingbackAndTimeout(call: CallSession) {
-        if (ringbackJob?.isActive != true) {
-            ringbackJob = viewModelScope.launch {
-                runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55)
-                    toneGenerator = tg
-                    while (_activeCall.value?.id == call.id &&
-                        _activeCall.value?.resolvedStatus() == CallStatus.RINGING
-                    ) {
-                        tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1200)
-                        delay(3400L)
-                    }
+    private fun startOutgoingRingback(call: CallSession) {
+        if (ringbackJob?.isActive == true) return
+        ringbackJob = viewModelScope.launch {
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55)
+                toneGenerator = tg
+                while (_activeCall.value?.id == call.id &&
+                    _activeCall.value?.resolvedStatus() == CallStatus.RINGING &&
+                    (_activeCall.value?.ringedAtMs ?: 0L) > 0L
+                ) {
+                    tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1200)
+                    delay(3400L)
                 }
             }
         }
-        if (ringTimeoutJob?.isActive != true) {
-            ringTimeoutJob = viewModelScope.launch {
-                delay(RING_TIMEOUT_MS)
-                val current = _activeCall.value
-                if (current != null &&
-                    current.id == call.id &&
-                    current.resolvedStatus() == CallStatus.RINGING &&
-                    current.callerId == currentUserId
-                ) {
-                    callRepo.cancelOrMissRingingCall(call.id, asMissed = true)
-                }
+    }
+
+    private fun startRingTimeout(call: CallSession) {
+        if (ringTimeoutJob?.isActive == true) return
+        ringTimeoutJob = viewModelScope.launch {
+            delay(RING_TIMEOUT_MS)
+            val current = _activeCall.value
+            if (current != null &&
+                current.id == call.id &&
+                current.resolvedStatus() == CallStatus.RINGING &&
+                current.callerId == currentUserId
+            ) {
+                callRepo.cancelOrMissRingingCall(call.id, asMissed = true)
+                val myName = myAccountProvider()?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
+                PushTriggerClient.sendCallCancelPush(
+                    roomId = call.roomId,
+                    recipientUid = call.calleeId,
+                    senderName = myName,
+                    callId = call.id
+                )
             }
         }
     }

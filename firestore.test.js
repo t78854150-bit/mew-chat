@@ -156,6 +156,10 @@ test("Multi-user registration, phoneDirectory exact lookup vs anti-scraping list
   // Privilege escalation blocked
   await assertFails(aliceDb.collection("users").doc(ALICE).update({ isAdmin: true, updatedAt: ts() }));
 
+  // Owner can update their FCM token, Bob cannot
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).update({ fcmToken: "fcm_tok_alice_123", updatedAt: ts() }));
+  await assertFails(bobDb.collection("users").doc(ALICE).update({ fcmToken: "hijacked", updatedAt: ts() }));
+
   // Removed memory subcollection is denied
   await assertFails(aliceDb.collection("users").doc(ALICE).collection("memoryItems").doc("m1").set({ text: "x" }));
 });
@@ -242,6 +246,7 @@ function baseCall(roomId, callerId, calleeId, members, callType = "VIDEO") {
     channelName: "mew_call_channel_1",
     callType,
     status: "RINGING",
+    ringedAtMs: 0,
     answeredAtMs: 0,
     endedAtMs: 0,
     startedClientMs: Date.now(),
@@ -279,8 +284,12 @@ test("Audio/Video call signaling: creation, query alignment, accept/end lifecycl
   await assertSucceeds(bobDb.collection("calls").where("memberUids", "array-contains", BOB).get());
   await assertFails(eveCallRef.get());
 
-  // Caller cannot accept their own call; only callee can accept
+  // Caller cannot fake ringedAtMs or accept their own call; only callee can mark ringing or accept
+  await assertFails(aliceCallRef.update({ ringedAtMs: Date.now(), updatedAt: ts() }));
   await assertFails(aliceCallRef.update({ status: "ACCEPTED", answeredAtMs: Date.now(), updatedAt: ts() }));
+
+  // Callee acknowledges ringing first (WhatsApp Calling -> Ringing transition)
+  await assertSucceeds(bobCallRef.update({ ringedAtMs: Date.now(), updatedAt: ts() }));
 
   // Bob accepts the call
   await assertSucceeds(bobCallRef.update({ status: "ACCEPTED", answeredAtMs: Date.now(), updatedAt: ts() }));

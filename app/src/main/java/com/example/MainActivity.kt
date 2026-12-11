@@ -169,6 +169,14 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleSendIntent(intent: Intent?) {
+        val notifCallId = intent?.getStringExtra(NotificationHelper.EXTRA_CALL_ID)
+        val notifCallAction = intent?.getStringExtra(NotificationHelper.EXTRA_CALL_ACTION)
+        if (!notifCallId.isNullOrBlank()) {
+            runCatching { NotificationHelper.cancelCallNotification(this, notifCallId) }
+            if (!notifCallAction.isNullOrBlank()) {
+                com.example.data.SharedIntentHandler.emitCallAction(notifCallId, notifCallAction)
+            }
+        }
         val notifRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
         if (!notifRoomId.isNullOrBlank()) {
             com.example.data.SharedIntentHandler.emitOpenRoom(notifRoomId)

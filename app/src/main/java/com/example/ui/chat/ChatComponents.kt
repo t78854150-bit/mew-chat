@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
@@ -116,6 +117,7 @@ import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.MewQuestionAmber
 import com.example.ui.theme.MewReadTickBlue
 import com.example.ui.theme.MewUrgentRed
+import com.example.ui.theme.str
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -786,6 +788,7 @@ fun MessageBubbleRow(
     isMine: Boolean,
     partnerMember: RoomMember?,
     myName: String,
+    myAvatarBase64: String = "",
     partnerName: String,
     currentUid: String,
     repliedMessage: ChatMessage?,
@@ -916,10 +919,23 @@ fun MessageBubbleRow(
                 Modifier.border(2.dp, MewQuestionAmber, bubbleShape)
             } else Modifier
 
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(bubbleShape)
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!isMine) {
+                    MemberAvatar(
+                        name = partnerName,
+                        avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
+                        sizeDp = 26,
+                        onlineDot = false
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 276.dp)
+                        .clip(bubbleShape)
                     .then(
                         if (message.deleted) {
                             Modifier
@@ -1330,23 +1346,47 @@ fun MessageBubbleRow(
                                 color = mutedTextColor
                             )
                             if (isMine) {
-                                val isRead = partnerMember != null &&
-                                    partnerMember.sendReadReceipts &&
-                                    partnerMember.readMs >= message.clientTimeMs
-                                val isDelivered = partnerMember != null && partnerMember.deliveredMs >= message.clientTimeMs
-                                val icon = if (isRead || isDelivered) Icons.Default.DoneAll else Icons.Default.Done
-                                val tint = if (isRead) MewReadTickBlue else mutedTextColor
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = if (isRead) "Read" else if (isDelivered) "Delivered" else "Sent",
-                                    tint = tint,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                if (message.isPendingSync) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = "Waiting for connection",
+                                        tint = mutedTextColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = str("Waiting for connection", "সংযোগের অপেক্ষায়"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mutedTextColor
+                                    )
+                                } else {
+                                    val isRead = partnerMember != null &&
+                                        partnerMember.sendReadReceipts &&
+                                        partnerMember.readMs >= message.clientTimeMs
+                                    val isDelivered = partnerMember != null && partnerMember.deliveredMs >= message.clientTimeMs
+                                    val icon = if (isRead || isDelivered) Icons.Default.DoneAll else Icons.Default.Done
+                                    val tint = if (isRead) MewReadTickBlue else mutedTextColor
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = if (isRead) "Read" else if (isDelivered) "Delivered" else "Sent",
+                                        tint = tint,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+
+            if (isMine) {
+                MemberAvatar(
+                    name = myName,
+                    avatarBase64 = myAvatarBase64,
+                    sizeDp = 26,
+                    onlineDot = false
+                )
+            }
+        }
 
             if (!message.deleted && message.reactions.isNotEmpty()) {
                 val grouped = message.reactions.values.groupingBy { it }.eachCount()

@@ -33,7 +33,8 @@ data class LocalSettings(
     val lastActiveEpochMs: Long = 0L,
     val cachedRoomId: String = "",
     val lastNotifiedClientMs: Long = 0L,
-    val savedPhotoKeys: Set<String> = emptySet()
+    val savedPhotoKeys: Set<String> = emptySet(),
+    val fcmToken: String = ""
 )
 
 class LocalPreferencesRepository(private val context: Context) {
@@ -55,6 +56,9 @@ class LocalPreferencesRepository(private val context: Context) {
         val CACHED_ROOM_ID = stringPreferencesKey("cached_room_id")
         val LAST_NOTIFIED_CLIENT_MS = longPreferencesKey("last_notified_client_ms")
         val SAVED_PHOTO_KEYS = stringSetPreferencesKey("saved_photo_keys")
+        val FCM_TOKEN = stringPreferencesKey("fcm_token")
+        val CACHED_ACCOUNT_JSON = stringPreferencesKey("cached_account_json")
+        val KNOWN_CONTACTS_JSON = stringPreferencesKey("known_contacts_json")
     }
 
     val settingsFlow: Flow<LocalSettings> = dataStore.data.map { prefs ->
@@ -73,8 +77,13 @@ class LocalPreferencesRepository(private val context: Context) {
             lastActiveEpochMs = prefs[Keys.LAST_ACTIVE_MS] ?: 0L,
             cachedRoomId = prefs[Keys.CACHED_ROOM_ID].orEmpty(),
             lastNotifiedClientMs = prefs[Keys.LAST_NOTIFIED_CLIENT_MS] ?: 0L,
-            savedPhotoKeys = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet()
+            savedPhotoKeys = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet(),
+            fcmToken = prefs[Keys.FCM_TOKEN].orEmpty()
         )
+    }
+
+    val knownContactsFlow: Flow<List<PhoneDirectoryEntry>> = dataStore.data.map { prefs ->
+        parseKnownContacts(prefs[Keys.KNOWN_CONTACTS_JSON].orEmpty())
     }
 
     suspend fun getSnapshot(): LocalSettings = settingsFlow.first()
@@ -164,6 +173,102 @@ class LocalPreferencesRepository(private val context: Context) {
             val existing = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet()
             prefs[Keys.SAVED_PHOTO_KEYS] = (existing + photoKey).take(500).toSet()
         }
+    }
+
+    suspend fun setFcmToken(token: String) {
+        dataStore.edit { it[Keys.FCM_TOKEN] = token }
+    }
+
+    suspend fun saveCachedUserAccount(account: UserAccount) {
+        val json = org.json.JSONObject().apply {
+            put("id", account.id)
+            put("userId", account.userId)
+            put("displayName", account.displayName)
+            put("phoneNumber", account.phoneNumber)
+            put("phoneKey", account.phoneKey)
+            put("avatarBase64", account.avatarBase64)
+            put("e2eePublicKey", account.e2eePublicKey)
+            put("encryptedPrivateKey", account.encryptedPrivateKey)
+            put("fcmToken", account.fcmToken)
+        }.toString()
+        dataStore.edit { it[Keys.CACHED_ACCOUNT_JSON] = json }
+    }
+
+    suspend fun getCachedUserAccount(uid: String): UserAccount? {
+        val raw = dataStore.data.first()[Keys.CACHED_ACCOUNT_JSON].orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            val cachedUid = obj.optString("userId")
+            if (cachedUid != uid) return@runCatching null
+            UserAccount(
+                id = obj.optString("id", uid),
+                userId = cachedUid,
+                displayName = obj.optString("displayName"),
+                phoneNumber = obj.optString("phoneNumber"),
+                phoneKey = obj.optString("phoneKey"),
+                avatarBase64 = obj.optString("avatarBase64"),
+                e2eePublicKey = obj.optString("e2eePublicKey"),
+                encryptedPrivateKey = obj.optString("encryptedPrivateKey"),
+                fcmToken = obj.optString("fcmToken")
+            )
+        }.getOrNull()
+    }
+
+    suspend fun clearCachedUserAccount() {
+        dataStore.edit {
+            it.remove(Keys.CACHED_ACCOUNT_JSON)
+            it.remove(Keys.FCM_TOKEN)
+        }
+    }
+
+    suspend fun saveKnownContact(entry: PhoneDirectoryEntry) {
+        if (entry.userId.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = parseKnownContacts(prefs[Keys.KNOWN_CONTACTS_JSON].orEmpty())
+                .filterNot { it.userId == entry.userId }
+            val updated = (listOf(entry) + current).take(60)
+            val arr = org.json.JSONArray()
+            updated.forEach { item ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("id", item.id)
+                        put("userId", item.userId)
+                        put("phoneKey", item.phoneKey)
+                        put("phoneNumber", item.phoneNumber)
+                        put("displayName", item.displayName)
+                        put("avatarBase64", item.avatarBase64)
+                        put("e2eePublicKey", item.e2eePublicKey)
+                    }
+                )
+            }
+            prefs[Keys.KNOWN_CONTACTS_JSON] = arr.toString()
+        }
+    }
+
+    private fun parseKnownContacts(raw: String): List<PhoneDirectoryEntry> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uid = obj.optString("userId")
+                    if (uid.isBlank()) continue
+                    add(
+                        PhoneDirectoryEntry(
+                            id = obj.optString("id", obj.optString("phoneKey")),
+                            userId = uid,
+                            phoneKey = obj.optString("phoneKey"),
+                            phoneNumber = obj.optString("phoneNumber"),
+                            displayName = obj.optString("displayName"),
+                            avatarBase64 = obj.optString("avatarBase64"),
+                            e2eePublicKey = obj.optString("e2eePublicKey")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun sha256(input: String): String {

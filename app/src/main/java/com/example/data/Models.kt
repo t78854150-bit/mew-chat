@@ -3,6 +3,7 @@ package com.example.data
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,7 @@ data class UserAccount(
     val avatarBase64: String = "",
     val e2eePublicKey: String = "",
     val encryptedPrivateKey: String = "",
+    val fcmToken: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -66,7 +68,8 @@ data class ChatRoom(
     val lastMessageSenderId: String = "",
     val lastMessageTimeMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val isPendingSync: Boolean = false
 )
 
 @Keep
@@ -122,7 +125,8 @@ data class ChatMessage(
     val edited: Boolean = false,
     val clientTimeMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val isPendingSync: Boolean = false
 ) {
     fun resolvedType(): MessageType = MessageType.fromRaw(type)
 
@@ -179,6 +183,7 @@ data class CallSession(
     val channelName: String = "",
     val callType: String = CallType.AUDIO.name,
     val status: String = CallStatus.RINGING.name,
+    val ringedAtMs: Long = 0L,
     val answeredAtMs: Long = 0L,
     val endedAtMs: Long = 0L,
     val startedClientMs: Long = 0L,
@@ -196,6 +201,9 @@ object SharedIntentHandler {
 
     private val _pendingNotificationRoomId = MutableStateFlow<String?>(null)
     val pendingNotificationRoomId: StateFlow<String?> = _pendingNotificationRoomId.asStateFlow()
+
+    private val _pendingCallAction = MutableStateFlow<Pair<String, String>?>(null)
+    val pendingCallAction: StateFlow<Pair<String, String>?> = _pendingCallAction.asStateFlow()
 
     fun emitShare(text: String) {
         val trimmed = text.trim()
@@ -217,6 +225,18 @@ object SharedIntentHandler {
 
     fun consumeOpenRoom() {
         _pendingNotificationRoomId.value = null
+    }
+
+    fun emitCallAction(callId: String?, action: String?) {
+        val cleanId = callId?.trim().orEmpty()
+        val cleanAction = action?.trim().orEmpty()
+        if (cleanId.isNotBlank() && cleanAction.isNotBlank()) {
+            _pendingCallAction.value = cleanId to cleanAction
+        }
+    }
+
+    fun consumeCallAction() {
+        _pendingCallAction.value = null
     }
 }
 

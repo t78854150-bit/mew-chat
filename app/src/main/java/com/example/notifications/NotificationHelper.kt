@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
@@ -17,6 +19,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.media.MediaUtils
@@ -40,11 +43,17 @@ object NotificationHelper {
     const val CHANNEL_MESSAGES = "mew_messages"
     const val CHANNEL_URGENT = "mew_urgent"
     const val CHANNEL_LISTENER = "mew_background_listener"
+    const val CHANNEL_CALLS = "mew_incoming_calls"
     const val CHAT_NOTIFICATION_ID = 7001
     const val LISTENER_NOTIFICATION_ID = 7002
+    const val CALL_NOTIFICATION_ID = 7003
     const val KEY_TEXT_REPLY = "mew_key_text_reply"
     const val EXTRA_ROOM_ID = "mew_extra_room_id"
     const val EXTRA_PARTNER_NAME = "mew_extra_partner_name"
+    const val EXTRA_CALL_ID = "mew_extra_call_id"
+    const val EXTRA_CALL_ACTION = "mew_extra_call_action"
+    const val CALL_ACTION_ACCEPT = "ACCEPT"
+    const val CALL_ACTION_DECLINE = "DECLINE"
 
     @Volatile
     private var lastDispatchedMaxTs: Long = 0L
@@ -102,9 +111,30 @@ object NotificationHelper {
             setSound(null, null)
         }
 
+        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val callsChannel = NotificationChannel(
+            CHANNEL_CALLS,
+            context.getString(R.string.channel_calls_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_calls_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 700, 900, 700, 900)
+            setSound(
+                ringtoneUri,
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         nm.createNotificationChannel(normalChannel)
         nm.createNotificationChannel(urgentChannel)
         nm.createNotificationChannel(listenerChannel)
+        nm.createNotificationChannel(callsChannel)
     }
 
     fun buildListenerNotification(context: Context): Notification {
@@ -291,6 +321,99 @@ object NotificationHelper {
             nm.cancel(notificationIdForRoom(roomId))
         } else {
             nm.cancel(CHAT_NOTIFICATION_ID)
+        }
+    }
+
+    private fun callNotificationId(callId: String): Int =
+        if (callId.isBlank()) CALL_NOTIFICATION_ID else 9000 + abs(callId.hashCode() % 1000)
+
+    fun showIncomingCallNotification(
+        context: Context,
+        callId: String,
+        roomId: String,
+        callerName: String,
+        callType: CallType
+    ) {
+        if (callId.isBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        ensureChannels(context)
+        val notifId = callNotificationId(callId)
+        val typeLabel = if (callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call"
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROOM_ID, roomId)
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val acceptIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ROOM_ID, roomId)
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALL_ACTION, CALL_ACTION_ACCEPT)
+        }
+        val acceptPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId + 100,
+            acceptIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val declineIntent = Intent(context, CallActionReceiver::class.java).apply {
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALL_ACTION, CALL_ACTION_DECLINE)
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 200,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_mew_notif)
+            .setContentTitle(callerName.ifBlank { "Mew Friend" })
+            .setContentText(typeLabel)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(45_000L)
+            .setContentIntent(openPendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                context.getString(R.string.call_decline),
+                declinePendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_menu_call,
+                context.getString(R.string.call_accept),
+                acceptPendingIntent
+            )
+
+        NotificationManagerCompat.from(context).notify(notifId, builder.build())
+    }
+
+    fun cancelCallNotification(context: Context, callId: String? = null) {
+        val nm = NotificationManagerCompat.from(context)
+        if (!callId.isNullOrBlank()) {
+            nm.cancel(callNotificationId(callId))
+        } else {
+            nm.cancel(CALL_NOTIFICATION_ID)
         }
     }
 }

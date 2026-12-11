@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.R
 import com.example.crypto.E2eeCryptoManager
+import com.example.notifications.PushTriggerClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -11,27 +12,38 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.crypto.SecretKey
 
 class ChatRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val appContext: Context? = null
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        Firebase.auth,
+        context.applicationContext
     )
+
+    private val prefsRepo: LocalPreferencesRepository? by lazy {
+        appContext?.let { LocalPreferencesRepository(it) }
+    }
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -71,16 +83,18 @@ class ChatRepository(
         unwrapFirestoreFlow("rooms", uid) {
             db.collection("rooms")
                 .whereArrayContains("memberUids", uid)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { room ->
-                            maxOf(
-                                room.lastMessageTimeMs,
-                                room.updatedAt?.seconds?.times(1000L) ?: 0L,
-                                room.createdAt?.seconds?.times(1000L) ?: 0L
-                            )
-                        }
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(isPendingSync = doc.metadata.hasPendingWrites())
+                    }.sortedByDescending { room ->
+                        maxOf(
+                            room.lastMessageTimeMs,
+                            room.updatedAt?.seconds?.times(1000L) ?: 0L,
+                            room.createdAt?.seconds?.times(1000L) ?: 0L
+                        )
+                    }
                 }
         }
 
@@ -110,18 +124,57 @@ class ChatRepository(
             db.collection("rooms").document(roomId)
                 .collection("messages")
                 .whereArrayContains("memberUids", currentUid)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(
-                            compareBy<ChatMessage>(
-                                { it.clientTimeMs },
-                                { it.createdAt?.seconds ?: Long.MAX_VALUE },
-                                { it.id }
-                            )
+                    snap.documents.mapNotNull { doc ->
+                        doc.toObject(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(isPendingSync = doc.metadata.hasPendingWrites())
+                    }.sortedWith(
+                        compareBy<ChatMessage>(
+                            { it.clientTimeMs },
+                            { it.createdAt?.seconds ?: Long.MAX_VALUE },
+                            { it.id }
                         )
+                    )
                 }
         }
+
+    suspend fun syncFcmToken(token: String) {
+        val clean = token.trim().take(512)
+        if (clean.isBlank()) return
+        val uid = auth.currentUser?.uid ?: return
+        runCatching { prefsRepo?.setFcmToken(clean) }
+        val ctx = appContext
+        if (ctx != null && !NetworkMonitor.isOnlineNow(ctx)) return
+        runCatching {
+            withTimeoutOrNull(4_000L) {
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "fcmToken" to clean,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            }
+        }
+    }
+
+    suspend fun clearFcmToken() {
+        val uid = auth.currentUser?.uid
+        runCatching { prefsRepo?.setFcmToken("") }
+        if (uid.isNullOrBlank()) return
+        runCatching {
+            withTimeoutOrNull(2_000L) {
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "fcmToken" to "",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            }
+        }
+    }
 
     suspend fun ensureUserSessionAndKeys(
         context: Context,
@@ -132,16 +185,36 @@ class ChatRepository(
         var path = "users"
         return try {
             val uid = requireUserId()
-            runCatching { withTimeoutOrNull(6_000L) { auth.currentUser?.getIdToken(true)?.await() } }
+            val localPrefs = LocalPreferencesRepository(context)
+            val isOnline = NetworkMonitor.isOnlineNow(context)
+            val localCachedAcc = runCatching { localPrefs.getCachedUserAccount(uid) }.getOrNull()
+            var identity = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
+
+            if (!isOnline && localCachedAcc != null && identity != null) {
+                return Result.success(localCachedAcc)
+            }
+
+            if (isOnline) {
+                runCatching { withTimeoutOrNull(4_500L) { auth.currentUser?.getIdToken(true)?.await() } }
+            }
 
             val userRef = db.collection("users").document(uid)
             path = userRef.path
-            val existingSnap = runCatching {
-                withTimeoutOrNull(8_000L) { userRef.get(Source.SERVER).await() }
-            }.getOrNull() ?: userRef.get().await()
-            val existingAcc = if (existingSnap.exists()) {
+            val existingSnap = if (isOnline) {
+                runCatching {
+                    withTimeoutOrNull(5_500L) { userRef.get(Source.SERVER).await() }
+                }.getOrNull() ?: runCatching { userRef.get(Source.CACHE).await() }.getOrNull()
+            } else {
+                runCatching { userRef.get(Source.CACHE).await() }.getOrNull()
+            }
+            val existingAcc = if (existingSnap != null && existingSnap.exists()) {
                 existingSnap.toObject(UserAccount::class.java)
-            } else null
+            } else localCachedAcc
+
+            if (!isOnline && existingAcc != null && identity != null) {
+                runCatching { localPrefs.saveCachedUserAccount(existingAcc) }
+                return Result.success(existingAcc)
+            }
 
             val resolvedPhone = (
                 auth.currentUser?.phoneNumber.orEmpty()
@@ -151,6 +224,9 @@ class ChatRepository(
                 ).let { normalizePhoneToE164(it) ?: it.trim() }.take(24)
 
             val resolvedPhoneKey = phoneToPhoneKey(resolvedPhone)
+            if (!isOnline && resolvedPhoneKey.length < 5) {
+                return Result.failure(IllegalStateException("Connect to the internet to complete first-time sign-in."))
+            }
             require(resolvedPhoneKey.length >= 5) { "Valid phone number is required." }
 
             val cleanName = displayName.trim()
@@ -161,7 +237,6 @@ class ChatRepository(
 
             val avatarB64 = existingAcc?.avatarBase64.orEmpty().take(235_000)
 
-            var identity = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
             if (identity == null && existingAcc != null &&
                 existingAcc.encryptedPrivateKey.isNotBlank() &&
                 existingAcc.e2eePublicKey.isNotBlank() &&
@@ -189,7 +264,22 @@ class ChatRepository(
                 else -> ""
             }.take(1024)
 
-            if (existingAcc == null) {
+            if (!isOnline) {
+                val offlineAcc = existingAcc ?: UserAccount(
+                    id = uid,
+                    userId = uid,
+                    displayName = cleanName,
+                    phoneNumber = resolvedPhone,
+                    phoneKey = resolvedPhoneKey,
+                    avatarBase64 = avatarB64,
+                    e2eePublicKey = identity.publicKeyB64,
+                    encryptedPrivateKey = wrappedBackup
+                )
+                runCatching { localPrefs.saveCachedUserAccount(offlineAcc) }
+                return Result.success(offlineAcc)
+            }
+
+            if (existingAcc == null || existingSnap == null || !existingSnap.exists()) {
                 userRef.set(
                     mapOf(
                         "userId" to uid,
@@ -224,7 +314,7 @@ class ChatRepository(
             val dirRef = db.collection("phoneDirectory").document(resolvedPhoneKey)
             path = dirRef.path
             val dirSnap = runCatching {
-                withTimeoutOrNull(8_000L) { dirRef.get(Source.SERVER).await() }
+                withTimeoutOrNull(6_000L) { dirRef.get(Source.SERVER).await() }
             }.getOrNull() ?: runCatching { dirRef.get().await() }.getOrNull()
             if (dirSnap == null || !dirSnap.exists()) {
                 dirRef.set(
@@ -260,7 +350,7 @@ class ChatRepository(
             }
 
             val finalAcc = runCatching {
-                withTimeoutOrNull(5_000L) { userRef.get().await().toObject(UserAccount::class.java) }
+                withTimeoutOrNull(4_000L) { userRef.get().await().toObject(UserAccount::class.java) }
             }.getOrNull() ?: UserAccount(
                     id = uid,
                     userId = uid,
@@ -271,12 +361,23 @@ class ChatRepository(
                     e2eePublicKey = identity.publicKeyB64,
                     encryptedPrivateKey = wrappedBackup
                 )
+            runCatching { localPrefs.saveCachedUserAccount(finalAcc) }
             Result.success(finalAcc)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            val uid = auth.currentUser?.uid
+            val fallbackAcc = if (!uid.isNullOrBlank()) {
+                val cached = runCatching { LocalPreferencesRepository(context).getCachedUserAccount(uid) }.getOrNull()
+                val localId = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
+                if (cached != null && localId != null) cached else null
+            } else null
+            if (fallbackAcc != null) {
+                Result.success(fallbackAcc)
+            } else {
+                handleFirestoreError(e, OperationType.WRITE, path)
+                Result.failure(e)
+            }
         }
     }
 
@@ -290,12 +391,17 @@ class ChatRepository(
             require(key.length in 5..20) { "Enter a valid phone number." }
             val ref = db.collection("phoneDirectory").document(key)
             path = ref.path
-            val snap = runCatching { ref.get(Source.SERVER).await() }
-                .getOrElse { ref.get().await() }
+            val snap = runCatching {
+                withTimeoutOrNull(5_000L) { ref.get(Source.SERVER).await() }
+            }.getOrNull() ?: ref.get().await()
             if (!snap.exists()) {
                 Result.success(null)
             } else {
-                Result.success(snap.toObject(PhoneDirectoryEntry::class.java))
+                val entry = snap.toObject(PhoneDirectoryEntry::class.java)
+                if (entry != null) {
+                    runCatching { prefsRepo?.saveKnownContact(entry) }
+                }
+                Result.success(entry)
             }
         } catch (e: CancellationException) {
             throw e
@@ -358,6 +464,7 @@ class ChatRepository(
                 markOnline = false
             )
 
+            runCatching { prefsRepo?.saveKnownContact(partner) }
             Result.success(roomId)
         } catch (e: CancellationException) {
             throw e
@@ -374,7 +481,19 @@ class ChatRepository(
         var path = "rooms/$roomId/members"
         return try {
             val uid = requireUserId()
-            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+            val ctx = appContext
+            if (ctx != null && !NetworkMonitor.isOnlineNow(ctx)) {
+                val cachedMember = runCatching {
+                    db.collection("rooms").document(roomId)
+                        .collection("members").document(uid)
+                        .get(Source.CACHE).await()
+                }.getOrNull()
+                if (cachedMember != null && cachedMember.exists()) {
+                    return Result.success(Unit)
+                }
+            } else {
+                runCatching { withTimeoutOrNull(3_000L) { auth.currentUser?.getIdToken(true)?.await() } }
+            }
             ensureMemberDoc(
                 roomId = roomId,
                 targetUid = uid,
@@ -382,7 +501,7 @@ class ChatRepository(
                 phoneLabel = myAccount.phoneNumber,
                 avatarBase64 = myAccount.avatarBase64,
                 e2eePublicKey = myAccount.e2eePublicKey,
-                markOnline = true
+                markOnline = ctx == null || NetworkMonitor.isOnlineNow(ctx)
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -404,10 +523,16 @@ class ChatRepository(
     ) {
         val memberRef = db.collection("rooms").document(roomId)
             .collection("members").document(targetUid)
-        val snap = runCatching { memberRef.get(Source.SERVER).await() }
-            .getOrElse { memberRef.get().await() }
+        val ctx = appContext
+        val onlineNow = ctx == null || NetworkMonitor.isOnlineNow(ctx)
+        val snap = if (onlineNow) {
+            runCatching { withTimeoutOrNull(4_000L) { memberRef.get(Source.SERVER).await() } }.getOrNull()
+                ?: runCatching { memberRef.get(Source.CACHE).await() }.getOrNull()
+        } else {
+            runCatching { memberRef.get(Source.CACHE).await() }.getOrNull()
+        }
         val nowMs = System.currentTimeMillis()
-        if (!snap.exists()) {
+        if (snap == null || !snap.exists()) {
             memberRef.set(
                 mapOf(
                     "userId" to targetUid,
@@ -424,7 +549,7 @@ class ChatRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
         } else if (markOnline) {
             val updates = mutableMapOf<String, Any>(
                 "online" to true,
@@ -434,7 +559,7 @@ class ChatRepository(
             if (e2eePublicKey.isNotBlank()) updates["e2eePublicKey"] = e2eePublicKey.take(512)
             if (displayName.isNotBlank()) updates["displayName"] = displayName.trim().take(30)
             if (avatarBase64.isNotBlank()) updates["avatarBase64"] = avatarBase64.take(235_000)
-            memberRef.update(updates).await()
+            memberRef.update(updates)
         }
     }
 
@@ -446,7 +571,8 @@ class ChatRepository(
         plainText: String = "",
         plainMediaPayload: String = "",
         mediaDurationMs: Long = 0L,
-        replyToId: String = ""
+        replyToId: String = "",
+        senderName: String = ""
     ): Result<Unit> {
         var path = "rooms/$roomId/messages"
         return try {
@@ -484,7 +610,7 @@ class ChatRepository(
             val docRef = db.collection("rooms").document(roomId).collection("messages").document()
             path = docRef.path
             val nowMs = System.currentTimeMillis()
-            docRef.set(
+            val msgTask = docRef.set(
                 mapOf(
                     "authorUid" to uid,
                     "senderId" to uid,
@@ -503,18 +629,34 @@ class ChatRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
 
-            runCatching {
-                db.collection("rooms").document(roomId).update(
-                    mapOf(
-                        "lastMessageCipher" to encryptedSummary,
-                        "lastMessageType" to type.name,
-                        "lastMessageSenderId" to uid,
-                        "lastMessageTimeMs" to nowMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            db.collection("rooms").document(roomId).update(
+                mapOf(
+                    "lastMessageCipher" to encryptedSummary,
+                    "lastMessageType" to type.name,
+                    "lastMessageSenderId" to uid,
+                    "lastMessageTimeMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val ctx = appContext
+            val recipientUid = memberUids.firstOrNull { it != uid }.orEmpty()
+            if (ctx != null && recipientUid.isNotBlank()) {
+                val cleanSender = senderName.ifBlank { "Mew Friend" }
+                PushTriggerClient.enqueuePendingMessagePush(
+                    context = ctx,
+                    roomId = roomId,
+                    recipientUid = recipientUid,
+                    senderName = cleanSender,
+                    messageKey = docRef.id
+                )
+                msgTask.addOnSuccessListener {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        PushTriggerClient.flushPendingMessagePushes(ctx, db)
+                    }
+                }
             }
 
             Result.success(Unit)
@@ -705,11 +847,11 @@ class ChatRepository(
     }
 
     suspend fun updatePresence(roomId: String, online: Boolean, typing: Boolean): Result<Unit> {
-        var path = "rooms/$roomId/members"
         return try {
             val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+            val ctx = appContext
+            if (ctx != null && !NetworkMonitor.isOnlineNow(ctx)) return Result.success(Unit)
             val docRef = db.collection("rooms").document(roomId).collection("members").document(uid)
-            path = docRef.path
             docRef.update(
                 mapOf(
                     "online" to online,
@@ -717,7 +859,7 @@ class ChatRepository(
                     "lastSeenMs" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -728,7 +870,6 @@ class ChatRepository(
     }
 
     suspend fun updateReceipts(roomId: String, deliveredMs: Long?, readMs: Long?): Result<Unit> {
-        var path = "rooms/$roomId/members"
         return try {
             val uid = requireUserId()
             val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
@@ -736,13 +877,12 @@ class ChatRepository(
             if (readMs != null) updates["readMs"] = readMs
             if (updates.size <= 1) return Result.success(Unit)
             val docRef = db.collection("rooms").document(roomId).collection("members").document(uid)
-            path = docRef.path
-            docRef.update(updates).await()
+            docRef.update(updates)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            Log.w("ChatRepository", "Receipt update skipped: ${e.message}")
             Result.failure(e)
         }
     }

@@ -126,7 +126,7 @@ fun CallOverlayHost(
 
     val statusText = when (status) {
         CallStatus.RINGING -> if (isCaller) {
-            if (joinedChannel) str("Ringing…", "রিং হচ্ছে…") else str("Calling…", "কল করা হচ্ছে…")
+            if (call.ringedAtMs > 0L) str("Ringing…", "রিং হচ্ছে…") else str("Calling…", "কল করা হচ্ছে…")
         } else {
             if (isVideo) str("Incoming video call", "ভিডিও কল আসছে")
             else str("Incoming voice call", "ভয়েস কল আসছে")

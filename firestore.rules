@@ -48,6 +48,7 @@ service cloud.firestore {
         data.avatarBase64 is string && data.avatarBase64.size() <= 240000 &&
         data.e2eePublicKey is string && data.e2eePublicKey.size() <= 512 &&
         data.encryptedPrivateKey is string && data.encryptedPrivateKey.size() <= 1024 &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -134,6 +135,7 @@ service cloud.firestore {
         data.channelName.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.callType in ['AUDIO', 'VIDEO'] &&
         data.status in ['RINGING', 'ACCEPTED', 'DECLINED', 'ENDED', 'MISSED'] &&
+        (!('ringedAtMs' in data) || (data.ringedAtMs is int && data.ringedAtMs >= 0)) &&
         data.answeredAtMs is int && data.answeredAtMs >= 0 &&
         data.endedAtMs is int && data.endedAtMs >= 0 &&
         data.startedClientMs is int && data.startedClientMs >= 0 &&
@@ -154,7 +156,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'displayName', 'phoneNumber', 'phoneKey',
           'avatarBase64', 'e2eePublicKey', 'encryptedPrivateKey',
-          'createdAt', 'updatedAt'
+          'fcmToken', 'createdAt', 'updatedAt'
         ]) &&
         isValidUserAccount(incoming());
 
@@ -164,7 +166,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'phoneNumber', 'phoneKey',
-          'avatarBase64', 'e2eePublicKey', 'encryptedPrivateKey', 'updatedAt'
+          'avatarBase64', 'e2eePublicKey', 'encryptedPrivateKey', 'fcmToken', 'updatedAt'
         ]);
 
       allow delete: if isValidId(userId) && isOwner(userId);
@@ -342,9 +344,10 @@ service cloud.firestore {
           'roomId', 'callerId', 'calleeId', 'memberUids',
           'callerName', 'callerAvatarBase64', 'calleeName', 'calleeAvatarBase64',
           'channelName', 'callType', 'status',
-          'answeredAtMs', 'endedAtMs', 'startedClientMs',
+          'ringedAtMs', 'answeredAtMs', 'endedAtMs', 'startedClientMs',
           'createdAt', 'updatedAt'
         ]) &&
+        (!('ringedAtMs' in incoming()) || incoming().ringedAtMs == 0) &&
         isValidCall(incoming()) &&
         exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) &&
         incoming().memberUids == roomDoc(incoming().roomId).data.memberUids;
@@ -366,6 +369,16 @@ service cloud.firestore {
         incoming().startedClientMs == existing().startedClientMs &&
         incoming().createdAt == existing().createdAt &&
         (
+          (
+            existing().status == 'RINGING' &&
+            request.auth.uid == existing().calleeId &&
+            incoming().status == 'RINGING' &&
+            incoming().ringedAtMs is int &&
+            incoming().ringedAtMs > 0 &&
+            incoming().answeredAtMs == existing().answeredAtMs &&
+            incoming().endedAtMs == existing().endedAtMs &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ringedAtMs', 'updatedAt'])
+          ) ||
           (
             existing().status == 'RINGING' &&
             request.auth.uid == existing().calleeId &&

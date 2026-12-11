@@ -12,6 +12,7 @@ import com.example.data.ChatRoom
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
 import com.example.data.MessageType
+import com.example.data.NetworkMonitor
 import com.example.data.RoomMember
 import com.example.data.SharedIntentHandler
 import com.example.data.UiState
@@ -217,14 +218,16 @@ class ChatViewModel(
     init {
         viewModelScope.launch {
             prefsRepo.setCachedRoomId(roomId)
-            val acc = myAccountProvider()
-            if (acc != null) {
-                chatRepo.verifyOrRepairDirectRoomMember(roomId, acc)
-            }
-            chatRepo.updatePresence(roomId, online = true, typing = false)
-            val settings = prefsRepo.getSnapshot()
-            if (myMember.value?.sendReadReceipts != settings.sendReadReceipts) {
-                chatRepo.updateReadReceiptsSetting(roomId, settings.sendReadReceipts)
+            if (NetworkMonitor.isOnlineNow(appContext)) {
+                val acc = myAccountProvider()
+                if (acc != null) {
+                    chatRepo.verifyOrRepairDirectRoomMember(roomId, acc)
+                }
+                chatRepo.updatePresence(roomId, online = true, typing = false)
+                val settings = prefsRepo.getSnapshot()
+                if (myMember.value?.sendReadReceipts != settings.sendReadReceipts) {
+                    chatRepo.updateReadReceiptsSetting(roomId, settings.sendReadReceipts)
+                }
             }
         }
         observePermissionRecovery()
@@ -233,6 +236,8 @@ class ChatViewModel(
         observePartnerTypingSound()
         startDisappearingCleanupLoop()
     }
+
+    fun fallbackOwnAvatar(): String = myAccountProvider()?.avatarBase64.orEmpty()
 
     private fun decryptMessage(msg: ChatMessage, key: SecretKey?): ChatMessage {
         if (msg.deleted) return msg
@@ -593,7 +598,7 @@ class ChatViewModel(
                 showToast("Waiting for friend's security key…")
                 return@launch
             }
-            val finalPreview = readyPreview ?: if (allowPreview && detectedUrl != null) {
+            val finalPreview = readyPreview ?: if (allowPreview && detectedUrl != null && NetworkMonitor.isOnlineNow(appContext)) {
                 withTimeoutOrNull(2800L) {
                     LinkMetadataFetcher.fetchLinkPreview(detectedUrl)
                 }?.also {
@@ -601,6 +606,9 @@ class ChatViewModel(
                 }
             } else null
 
+            val senderName = myMember.value?.displayName?.ifBlank { null }
+                ?: myAccountProvider()?.displayName?.ifBlank { null }
+                ?: "Mew Friend"
             val payload = finalPreview?.toJson()?.take(650_000).orEmpty()
             chatRepo.sendEncryptedMessage(
                 roomId = roomId,
@@ -610,7 +618,8 @@ class ChatViewModel(
                 plainText = text,
                 plainMediaPayload = payload,
                 mediaDurationMs = computeExpireDurationArg(),
-                replyToId = replyId
+                replyToId = replyId,
+                senderName = senderName
             ).onSuccess {
                 if (localSettings.value.chatSoundsEnabled) {
                     soundPlayer.playSent()
@@ -631,6 +640,9 @@ class ChatViewModel(
                 showToast("Waiting for friend's security key…")
                 return@launch
             }
+            val senderName = myMember.value?.displayName?.ifBlank { null }
+                ?: myAccountProvider()?.displayName?.ifBlank { null }
+                ?: "Mew Friend"
             var sent = 0
             photos.forEachIndexed { idx, photo ->
                 showToast("Encrypting & sending photo ${idx + 1} of ${photos.size}…")
@@ -648,7 +660,8 @@ class ChatViewModel(
                         plainText = photo.caption,
                         plainMediaPayload = b64,
                         mediaDurationMs = durationArg,
-                        replyToId = replyId
+                        replyToId = replyId,
+                        senderName = senderName
                     ).onSuccess {
                         sent++
                         _replyTo.value = null
@@ -728,6 +741,9 @@ class ChatViewModel(
                 showToast("Waiting for friend's security key…")
                 return@launch
             }
+            val senderName = myMember.value?.displayName?.ifBlank { null }
+                ?: myAccountProvider()?.displayName?.ifBlank { null }
+                ?: "Mew Friend"
             chatRepo.sendEncryptedMessage(
                 roomId = roomId,
                 memberUids = room.memberUids,
@@ -735,7 +751,8 @@ class ChatViewModel(
                 type = MessageType.AUDIO,
                 plainMediaPayload = b64,
                 mediaDurationMs = durationMs,
-                replyToId = replyId
+                replyToId = replyId,
+                senderName = senderName
             ).onSuccess {
                 if (localSettings.value.chatSoundsEnabled) {
                     soundPlayer.playSent()

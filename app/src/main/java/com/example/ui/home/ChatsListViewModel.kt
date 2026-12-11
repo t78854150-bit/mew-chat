@@ -74,6 +74,9 @@ class ChatsListViewModel(
     val localSettings: StateFlow<LocalSettings> = prefsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalSettings())
 
+    val knownContactsFlow: StateFlow<List<PhoneDirectoryEntry>> = prefsRepo.knownContactsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 

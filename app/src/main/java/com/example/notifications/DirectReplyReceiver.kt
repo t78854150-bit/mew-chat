@@ -53,7 +53,8 @@ class DirectReplyReceiver : BroadcastReceiver() {
                                 memberUids = room.memberUids,
                                 roomKey = roomKey,
                                 type = MessageType.TEXT,
-                                plainText = replyText
+                                plainText = replyText,
+                                senderName = me?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
                             )
                             val readTs = if (me?.sendReadReceipts != false) nowMs else null
                             repo.updateReceipts(roomId, deliveredMs = nowMs, readMs = readTs)

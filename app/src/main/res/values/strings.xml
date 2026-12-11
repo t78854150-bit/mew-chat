@@ -10,6 +10,8 @@
     <string name="channel_urgent_desc">High-priority alerts for urgent messages</string>
     <string name="channel_listener_name">Background Connection</string>
     <string name="channel_listener_desc">Keeps instant message notifications active when app is closed</string>
+    <string name="channel_calls_name">Incoming Calls</string>
+    <string name="channel_calls_desc">Ringtone and alerts for incoming voice and video calls</string>
     <string name="notif_reply_action">Reply</string>
     <string name="notif_discreet_body">New private message</string>
     <string name="call_voice_label">Voice Call</string>

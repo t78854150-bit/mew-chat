@@ -108,6 +108,7 @@ class CallRepository(
                     "channelName" to channelName,
                     "callType" to callType.name,
                     "status" to CallStatus.RINGING.name,
+                    "ringedAtMs" to 0L,
                     "answeredAtMs" to 0L,
                     "endedAtMs" to 0L,
                     "startedClientMs" to nowMs,
@@ -130,6 +131,7 @@ class CallRepository(
                     channelName = channelName,
                     callType = callType.name,
                     status = CallStatus.RINGING.name,
+                    ringedAtMs = 0L,
                     startedClientMs = nowMs
                 )
             )
@@ -137,6 +139,25 @@ class CallRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markCallRinging(callId: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId)
+                .update(
+                    mapOf(
+                        "ringedAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

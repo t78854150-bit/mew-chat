@@ -12,6 +12,7 @@
         "avatarBase64": { "type": "string", "description": "Compressed profile avatar JPEG in Base64." },
         "e2eePublicKey": { "type": "string", "description": "Base64-encoded ECDH P-256 public key." },
         "encryptedPrivateKey": { "type": "string", "description": "PBKDF2+AES-GCM password-wrapped ECDH private key backup." },
+        "fcmToken": { "type": "string", "description": "Firebase Cloud Messaging device token for background push alerts." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },
@@ -131,6 +132,7 @@
         "channelName": { "type": "string", "description": "Agora RTC channel identifier." },
         "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
         "status": { "type": "string", "enum": ["RINGING", "ACCEPTED", "DECLINED", "ENDED", "MISSED"] },
+        "ringedAtMs": { "type": "integer", "description": "Epoch ms when callee device began ringing." },
         "answeredAtMs": { "type": "integer" },
         "endedAtMs": { "type": "integer" },
         "startedClientMs": { "type": "integer" },
