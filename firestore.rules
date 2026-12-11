@@ -118,6 +118,29 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidCall(data) {
+      return isValidId(data.roomId) &&
+        data.callerId is string && data.callerId.size() >= 1 && data.callerId.size() <= 128 &&
+        data.calleeId is string && data.calleeId.size() >= 1 && data.calleeId.size() <= 128 &&
+        data.callerId != data.calleeId &&
+        data.memberUids is list && data.memberUids.size() == 2 &&
+        data.callerId in data.memberUids &&
+        data.calleeId in data.memberUids &&
+        data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 30 &&
+        data.callerAvatarBase64 is string && data.callerAvatarBase64.size() <= 240000 &&
+        data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 30 &&
+        data.calleeAvatarBase64 is string && data.calleeAvatarBase64.size() <= 240000 &&
+        data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 64 &&
+        data.channelName.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.callType in ['AUDIO', 'VIDEO'] &&
+        data.status in ['RINGING', 'ACCEPTED', 'DECLINED', 'ENDED', 'MISSED'] &&
+        data.answeredAtMs is int && data.answeredAtMs >= 0 &&
+        data.endedAtMs is int && data.endedAtMs >= 0 &&
+        data.startedClientMs is int && data.startedClientMs >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
 
@@ -297,6 +320,79 @@ service cloud.firestore {
           isRoomMemberByParent(roomId) &&
           existing().senderId == request.auth.uid;
       }
+    }
+
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) &&
+        (resource == null || request.auth.uid in existing().memberUids);
+
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() && isValidId(callId) &&
+        incoming().callerId == request.auth.uid &&
+        incoming().status == 'RINGING' &&
+        incoming().keys().hasAll([
+          'roomId', 'callerId', 'calleeId', 'memberUids',
+          'callerName', 'callerAvatarBase64', 'calleeName', 'calleeAvatarBase64',
+          'channelName', 'callType', 'status',
+          'answeredAtMs', 'endedAtMs', 'startedClientMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'roomId', 'callerId', 'calleeId', 'memberUids',
+          'callerName', 'callerAvatarBase64', 'calleeName', 'calleeAvatarBase64',
+          'channelName', 'callType', 'status',
+          'answeredAtMs', 'endedAtMs', 'startedClientMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidCall(incoming()) &&
+        exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) &&
+        incoming().memberUids == roomDoc(incoming().roomId).data.memberUids;
+
+      allow update: if isSignedIn() && isValidId(callId) &&
+        isValidCall(incoming()) &&
+        request.auth.uid in existing().memberUids &&
+        !(existing().status in ['DECLINED', 'ENDED', 'MISSED']) &&
+        incoming().roomId == existing().roomId &&
+        incoming().callerId == existing().callerId &&
+        incoming().calleeId == existing().calleeId &&
+        incoming().memberUids == existing().memberUids &&
+        incoming().callerName == existing().callerName &&
+        incoming().callerAvatarBase64 == existing().callerAvatarBase64 &&
+        incoming().calleeName == existing().calleeName &&
+        incoming().calleeAvatarBase64 == existing().calleeAvatarBase64 &&
+        incoming().channelName == existing().channelName &&
+        incoming().callType == existing().callType &&
+        incoming().startedClientMs == existing().startedClientMs &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            existing().status == 'RINGING' &&
+            request.auth.uid == existing().calleeId &&
+            incoming().status == 'ACCEPTED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answeredAtMs', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'RINGING' &&
+            request.auth.uid == existing().calleeId &&
+            incoming().status == 'DECLINED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'RINGING' &&
+            request.auth.uid == existing().callerId &&
+            incoming().status in ['ENDED', 'MISSED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'ACCEPTED' &&
+            incoming().status == 'ENDED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(callId) &&
+        existing().callerId == request.auth.uid;
     }
   }
 }

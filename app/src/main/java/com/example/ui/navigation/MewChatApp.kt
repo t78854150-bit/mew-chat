@@ -54,6 +54,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
 import com.example.ai.MewAiRepository
+import com.example.data.CallRepository
 import com.example.data.ChatRepository
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
@@ -69,6 +70,9 @@ import com.example.notifications.MessageSyncWorker
 import com.example.notifications.MewListenerService
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.LanguageSelectionScreen
+import com.example.ui.call.CallOverlayHost
+import com.example.ui.call.CallViewModel
+import com.example.ui.call.OutgoingCallRequest
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.home.ChatsListScreen
@@ -147,6 +151,7 @@ fun MewChatApp(
 
     val prefsRepo = remember(appContext) { LocalPreferencesRepository(appContext) }
     val chatRepo = remember(appContext) { ChatRepository(appContext) }
+    val callRepo = remember(appContext) { CallRepository(appContext) }
     val aiRepo = remember { MewAiRepository() }
 
     val settingsState = produceState<LocalSettings?>(initialValue = null, key1 = prefsRepo) {
@@ -459,6 +464,28 @@ fun MewChatApp(
                             }
                         )
 
+                        val callVm: CallViewModel = viewModel(
+                            key = "call_${user.uid}",
+                            factory = viewModelFactory {
+                                initializer {
+                                    CallViewModel(
+                                        callRepo = callRepo,
+                                        chatRepo = chatRepo,
+                                        appContext = appContext,
+                                        currentUserId = user.uid,
+                                        myAccountProvider = { userAccountHolder.value }
+                                    )
+                                }
+                            }
+                        )
+
+                        val callStatusBanner by callVm.statusBanner.collectAsStateWithLifecycle()
+                        LaunchedEffect(callStatusBanner) {
+                            val msg = callStatusBanner ?: return@LaunchedEffect
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            callVm.clearBanner()
+                        }
+
                         LaunchedEffect(appContext, user.uid) {
                             MessageSyncWorker.schedule(appContext)
                         }
@@ -518,84 +545,96 @@ fun MewChatApp(
                                 onCancel = { activePinModal = null }
                             )
                         } else {
-                            NavHost(
-                                navController = navController,
-                                startDestination = ROUTE_CHATS
-                            ) {
-                                composable(ROUTE_CHATS) {
-                                    ChatsListScreen(
-                                        viewModel = chatsListVm,
-                                        onOpenChat = { roomId ->
-                                            navController.navigate("chat/${Uri.encode(roomId)}")
-                                        },
-                                        onOpenFindFriend = { prefillPhone ->
-                                            navController.navigate("find_friend?phone=${Uri.encode(prefillPhone)}")
-                                        },
-                                        onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
-                                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
-                                    )
-                                }
-
-                                composable(
-                                    route = ROUTE_FIND_FRIEND,
-                                    arguments = listOf(
-                                        navArgument("phone") {
-                                            type = NavType.StringType
-                                            defaultValue = ""
-                                        }
-                                    )
-                                ) { backStackEntry ->
-                                    val prefill = backStackEntry.arguments?.getString("phone").orEmpty()
-                                    FindFriendScreen(
-                                        viewModel = chatsListVm,
-                                        initialPhone = prefill,
-                                        onBack = { navController.popBackStack() },
-                                        onChatOpened = { roomId ->
-                                            navController.navigate("chat/${Uri.encode(roomId)}") {
-                                                popUpTo(ROUTE_CHATS)
-                                            }
-                                        }
-                                    )
-                                }
-
-                                composable(
-                                    route = ROUTE_CHAT,
-                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
-                                ) { backStackEntry ->
-                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
-                                    val chatVm: ChatViewModel = viewModel(
-                                        viewModelStoreOwner = backStackEntry,
-                                        key = "${user.uid}_$roomId",
-                                        factory = viewModelFactory {
-                                            initializer {
-                                                ChatViewModel(
-                                                    chatRepo = chatRepo,
-                                                    aiRepo = aiRepo,
-                                                    prefsRepo = prefsRepo,
-                                                    appContext = appContext,
-                                                    currentUserId = user.uid,
-                                                    roomId = roomId,
-                                                    myAccountProvider = { userAccountHolder.value }
-                                                )
-                                            }
-                                        }
-                                    )
-
-                                    LaunchedEffect(isForeground, roomId) {
-                                        chatVm.onForegroundStateChanged(isForeground)
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                NavHost(
+                                    navController = navController,
+                                    startDestination = ROUTE_CHATS
+                                ) {
+                                    composable(ROUTE_CHATS) {
+                                        ChatsListScreen(
+                                            viewModel = chatsListVm,
+                                            onOpenChat = { roomId ->
+                                                navController.navigate("chat/${Uri.encode(roomId)}")
+                                            },
+                                            onOpenFindFriend = { prefillPhone ->
+                                                navController.navigate("find_friend?phone=${Uri.encode(prefillPhone)}")
+                                            },
+                                            onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
+                                            onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                                        )
                                     }
 
-                                    ChatScreen(
-                                        viewModel = chatVm,
-                                        highlightMessageId = highlightMessageId,
-                                        onHighlightConsumed = { highlightMessageId = null },
-                                        onBack = { navController.popBackStack() },
-                                        onOpenContactInfo = { navController.navigate("contact/${Uri.encode(roomId)}") },
-                                        onOpenSearch = { navController.navigate("search/${Uri.encode(roomId)}") },
-                                        onOpenGallery = { navController.navigate("gallery/${Uri.encode(roomId)}") },
-                                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
-                                    )
-                                }
+                                    composable(
+                                        route = ROUTE_FIND_FRIEND,
+                                        arguments = listOf(
+                                            navArgument("phone") {
+                                                type = NavType.StringType
+                                                defaultValue = ""
+                                            }
+                                        )
+                                    ) { backStackEntry ->
+                                        val prefill = backStackEntry.arguments?.getString("phone").orEmpty()
+                                        FindFriendScreen(
+                                            viewModel = chatsListVm,
+                                            initialPhone = prefill,
+                                            onBack = { navController.popBackStack() },
+                                            onChatOpened = { roomId ->
+                                                navController.navigate("chat/${Uri.encode(roomId)}") {
+                                                    popUpTo(ROUTE_CHATS)
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    composable(
+                                        route = ROUTE_CHAT,
+                                        arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                    ) { backStackEntry ->
+                                        val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                        val chatVm: ChatViewModel = viewModel(
+                                            viewModelStoreOwner = backStackEntry,
+                                            key = "${user.uid}_$roomId",
+                                            factory = viewModelFactory {
+                                                initializer {
+                                                    ChatViewModel(
+                                                        chatRepo = chatRepo,
+                                                        aiRepo = aiRepo,
+                                                        prefsRepo = prefsRepo,
+                                                        appContext = appContext,
+                                                        currentUserId = user.uid,
+                                                        roomId = roomId,
+                                                        myAccountProvider = { userAccountHolder.value }
+                                                    )
+                                                }
+                                            }
+                                        )
+
+                                        LaunchedEffect(isForeground, roomId) {
+                                            chatVm.onForegroundStateChanged(isForeground)
+                                        }
+
+                                        ChatScreen(
+                                            viewModel = chatVm,
+                                            highlightMessageId = highlightMessageId,
+                                            onHighlightConsumed = { highlightMessageId = null },
+                                            onBack = { navController.popBackStack() },
+                                            onOpenContactInfo = { navController.navigate("contact/${Uri.encode(roomId)}") },
+                                            onOpenSearch = { navController.navigate("search/${Uri.encode(roomId)}") },
+                                            onOpenGallery = { navController.navigate("gallery/${Uri.encode(roomId)}") },
+                                            onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                            onStartCall = { partnerUid, partnerName, partnerAvatar, callType ->
+                                                callVm.initiateCall(
+                                                    OutgoingCallRequest(
+                                                        roomId = roomId,
+                                                        partnerUid = partnerUid,
+                                                        partnerName = partnerName,
+                                                        partnerAvatarBase64 = partnerAvatar,
+                                                        callType = callType
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
 
                                 composable(
                                     route = ROUTE_SEARCH,
@@ -669,6 +708,7 @@ fun MewChatApp(
                                         onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
                                         onRequestPinFlow = { mode -> activePinModal = mode },
                                         onSignOut = {
+                                            callVm.endOrCancelCall()
                                             MewListenerService.syncState(appContext, false)
                                             pendingDisplayName = ""
                                             pendingPhone = ""
@@ -685,6 +725,8 @@ fun MewChatApp(
                                         }
                                     )
                                 }
+                            }
+                                CallOverlayHost(callViewModel = callVm)
                             }
                         }
                 }

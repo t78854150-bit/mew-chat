@@ -95,6 +95,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.DisappearingTimer
 import com.example.ui.home.ChatsListViewModel
 import com.example.ui.lock.LockMode
@@ -707,7 +708,21 @@ fun SettingsScreen(
                     Text(str("Sign Out", "সাইন আউট"), fontWeight = FontWeight.Bold)
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = str(
+                        "Mew Chat · Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        "Mew Chat · ভার্সন ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 12.dp)
+                        .testTag("settings_version_label")
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }

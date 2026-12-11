@@ -54,11 +54,26 @@ jobs:
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
+          : > .env
           if [ -n "${GROQ_KEY:-}" ]; then
-            printf "GROQ_API_KEY=%s\n" "$GROQ_KEY" > .env
+            printf "GROQ_API_KEY=%s\n" "$GROQ_KEY" >> .env
+          else
+            printf "GROQ_API_KEY=GROQ_API_KEY_DEFAULT_VALUE\n" >> .env
+          fi
+          if [ -n "${AGORA_ID:-}" ]; then
+            printf "AGORA_APP_ID=%s\n" "$AGORA_ID" >> .env
+          else
+            printf "AGORA_APP_ID=AGORA_APP_ID_DEFAULT_VALUE\n" >> .env
+          fi
+          if [ -n "${AGORA_CERT:-}" ]; then
+            printf "AGORA_APP_CERTIFICATE=%s\n" "$AGORA_CERT" >> .env
+          else
+            printf "AGORA_APP_CERTIFICATE=AGORA_APP_CERTIFICATE_DEFAULT_VALUE\n" >> .env
           fi
         env:
           GROQ_KEY: ${{ secrets.GROQ_API_KEY }}
+          AGORA_ID: ${{ secrets.AGORA_APP_ID }}
+          AGORA_CERT: ${{ secrets.AGORA_APP_CERTIFICATE }}
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
 
       - name: Build Debug APK

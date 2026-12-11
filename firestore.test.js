@@ -227,3 +227,75 @@ test("1-to-1 E2EE DM room creation, filtered queries, participant isolation, and
     })
   );
 });
+
+function baseCall(roomId, callerId, calleeId, members, callType = "VIDEO") {
+  const now = ts();
+  return {
+    roomId,
+    callerId,
+    calleeId,
+    memberUids: members,
+    callerName: "Alice",
+    callerAvatarBase64: "",
+    calleeName: "Bob",
+    calleeAvatarBase64: "",
+    channelName: "mew_call_channel_1",
+    callType,
+    status: "RINGING",
+    answeredAtMs: 0,
+    endedAtMs: 0,
+    startedClientMs: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+test("Audio/Video call signaling: creation, query alignment, accept/end lifecycle, terminal lock, and security bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_ID).set(baseRoom(ALICE, [ALICE, BOB])));
+
+  const callId = "call_101";
+  const aliceCallRef = aliceDb.collection("calls").doc(callId);
+  const bobCallRef = bobDb.collection("calls").doc(callId);
+  const eveCallRef = eveDb.collection("calls").doc(callId);
+
+  // Eve cannot spoof a call as Alice or read/list calls
+  await assertFails(eveDb.collection("calls").doc("call_spoof").set(baseCall(ROOM_ID, ALICE, BOB, [ALICE, BOB])));
+  await assertFails(eveDb.collection("calls").get());
+
+  // Unfiltered list query fails even for Alice
+  await assertFails(aliceDb.collection("calls").get());
+
+  // Alice starts a RINGING call to Bob
+  await assertSucceeds(aliceCallRef.set(baseCall(ROOM_ID, ALICE, BOB, [ALICE, BOB], "VIDEO")));
+
+  // Filtered memberUids queries succeed for Alice & Bob; Eve is denied
+  await assertSucceeds(aliceDb.collection("calls").where("memberUids", "array-contains", ALICE).get());
+  await assertSucceeds(bobDb.collection("calls").where("memberUids", "array-contains", BOB).get());
+  await assertFails(eveCallRef.get());
+
+  // Caller cannot accept their own call; only callee can accept
+  await assertFails(aliceCallRef.update({ status: "ACCEPTED", answeredAtMs: Date.now(), updatedAt: ts() }));
+
+  // Bob accepts the call
+  await assertSucceeds(bobCallRef.update({ status: "ACCEPTED", answeredAtMs: Date.now(), updatedAt: ts() }));
+
+  // Ghost field injection fails
+  await assertFails(bobCallRef.update({ status: "ENDED", endedAtMs: Date.now(), ghost: true, updatedAt: ts() }));
+
+  // Alice ends the accepted call
+  await assertSucceeds(aliceCallRef.update({ status: "ENDED", endedAtMs: Date.now(), updatedAt: ts() }));
+
+  // Terminal state locking: cannot transition out of ENDED
+  await assertFails(bobCallRef.update({ status: "ACCEPTED", answeredAtMs: Date.now(), updatedAt: ts() }));
+
+  // Callee can decline a new ringing call
+  const declineId = "call_102";
+  await assertSucceeds(aliceDb.collection("calls").doc(declineId).set(baseCall(ROOM_ID, ALICE, BOB, [ALICE, BOB], "AUDIO")));
+  await assertSucceeds(bobDb.collection("calls").doc(declineId).update({ status: "DECLINED", endedAtMs: Date.now(), updatedAt: ts() }));
+});

@@ -12,4 +12,9 @@
     <string name="channel_listener_desc">Keeps instant message notifications active when app is closed</string>
     <string name="notif_reply_action">Reply</string>
     <string name="notif_discreet_body">New private message</string>
+    <string name="call_voice_label">Voice Call</string>
+    <string name="call_video_label">Video Call</string>
+    <string name="call_accept">Accept</string>
+    <string name="call_decline">Decline</string>
+    <string name="call_end">End Call</string>
 </resources>

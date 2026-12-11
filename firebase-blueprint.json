@@ -114,6 +114,36 @@
         "mediaDurationMs", "replyToId", "reactions", "starredBy", "hiddenFor",
         "deleted", "edited", "clientTimeMs", "createdAt", "updatedAt"
       ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time audio/video call signaling state between two paired users using Agora RTC.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "description": "Associated 1-to-1 chat room ID." },
+        "callerId": { "type": "string", "description": "UID of the user initiating the call." },
+        "calleeId": { "type": "string", "description": "UID of the user receiving the call." },
+        "memberUids": { "type": "array", "description": "Sorted pair of caller and callee UIDs matching room members." },
+        "callerName": { "type": "string" },
+        "callerAvatarBase64": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "calleeAvatarBase64": { "type": "string" },
+        "channelName": { "type": "string", "description": "Agora RTC channel identifier." },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
+        "status": { "type": "string", "enum": ["RINGING", "ACCEPTED", "DECLINED", "ENDED", "MISSED"] },
+        "answeredAtMs": { "type": "integer" },
+        "endedAtMs": { "type": "integer" },
+        "startedClientMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "roomId", "callerId", "calleeId", "memberUids",
+        "callerName", "callerAvatarBase64", "calleeName", "calleeAvatarBase64",
+        "channelName", "callType", "status",
+        "answeredAtMs", "endedAtMs", "startedClientMs",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -136,6 +166,10 @@
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": "ChatMessage",
       "description": "E2EE encrypted messages scoped to the room's paired member UIDs."
+    },
+    "/calls/{callId}": {
+      "schema": "CallSession",
+      "description": "Real-time audio and video call signaling documents for paired participants."
     }
   }
 }

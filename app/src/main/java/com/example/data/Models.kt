@@ -146,6 +146,50 @@ data class ChatMessage(
     }
 }
 
+enum class CallType {
+    AUDIO, VIDEO;
+
+    companion object {
+        fun fromRaw(raw: String?): CallType =
+            entries.firstOrNull { it.name == raw } ?: AUDIO
+    }
+}
+
+enum class CallStatus {
+    RINGING, ACCEPTED, DECLINED, ENDED, MISSED;
+
+    companion object {
+        fun fromRaw(raw: String?): CallStatus =
+            entries.firstOrNull { it.name == raw } ?: ENDED
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CallSession(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val callerId: String = "",
+    val calleeId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val callerName: String = "",
+    val callerAvatarBase64: String = "",
+    val calleeName: String = "",
+    val calleeAvatarBase64: String = "",
+    val channelName: String = "",
+    val callType: String = CallType.AUDIO.name,
+    val status: String = CallStatus.RINGING.name,
+    val answeredAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
+    val startedClientMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedType(): CallType = CallType.fromRaw(callType)
+    fun resolvedStatus(): CallStatus = CallStatus.fromRaw(status)
+    fun isTerminal(): Boolean = resolvedStatus() in setOf(CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED)
+}
+
 object SharedIntentHandler {
     private val _incomingSharedText = MutableStateFlow<String?>(null)
     val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()

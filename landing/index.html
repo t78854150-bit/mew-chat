@@ -1,0 +1,1226 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mew Chat — এনক্রিপ্টেড চ্যাট অ্যাপ ডাউনলোড</title>
+<meta name="description" content="Mew Chat: এন্ড-টু-এন্ড এনক্রিপ্টেড মেসেজিং অ্যাপ। Android-এর জন্য ডাউনলোড করুন, সামনে আসছে Windows ও iOS-এ।">
+<meta name="theme-color" content="#090714">
+<meta property="og:title" content="Mew Chat — কথা হোক নিজেদের মতো">
+<meta property="og:description" content="এনক্রিপ্টেড মেসেজ, ভয়েস নোট, ছবি শেয়ারিং, অ্যাপ লক আর স্মার্ট AI ফিচার, একটি পরিচ্ছন্ন চ্যাট অ্যাপে।">
+<meta property="og:image" content="logo.png">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#090714;--bg2:#120e22;--card:rgba(24,19,43,.78);--card2:rgba(36,28,64,.88);
+  --line:rgba(255,255,255,.11);--line2:rgba(167,139,250,.45);
+  --ink:#f6f3ff;--mute:#b8b0d8;--brand:#8b5cf6;--brand2:#6d28d9;
+  --pink:#e879f9;--cyan:#38bdf8;--ok:#22c55e;
+  --grad:linear-gradient(135deg,#a78bfa 0%,#8b5cf6 46%,#6d28d9 100%);
+  --grad2:linear-gradient(135deg,#c4b5fd 0%,#a78bfa 40%,#e879f9 100%);
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{
+  background:var(--bg);color:var(--ink);
+  font:16.5px/1.7 'Hind Siliguri','Space Grotesk',system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+  perspective:1400px;
+}
+img{display:block;max-width:100%}
+a{color:inherit}
+button{font:inherit;color:inherit}
+.w{max-width:1140px;margin:0 auto;padding:0 22px;position:relative}
+.eng{font-family:'Space Grotesk','Hind Siliguri',sans-serif}
+
+/* 3D Animated Background Scene */
+.bg{position:fixed;inset:0;z-index:-2;pointer-events:none;overflow:hidden}
+.bg-grid{
+  position:absolute;inset:-40% -20% -20%;
+  background-image:
+    linear-gradient(to right,rgba(139,92,246,.08) 1px,transparent 1px),
+    linear-gradient(to bottom,rgba(139,92,246,.08) 1px,transparent 1px);
+  background-size:64px 64px;
+  transform:perspective(700px) rotateX(62deg) translateY(-10%);
+  mask-image:radial-gradient(ellipse 75% 60% at 50% 35%,#000 30%,transparent 85%);
+  -webkit-mask-image:radial-gradient(ellipse 75% 60% at 50% 35%,#000 30%,transparent 85%);
+}
+.orb{position:absolute;border-radius:50%;filter:blur(110px);opacity:.48;animation:orbFloat 14s ease-in-out infinite alternate}
+.orb.o1{width:540px;height:540px;background:#6d28d9;top:-180px;left:-140px}
+.orb.o2{width:460px;height:460px;background:#c026d3;top:240px;right:-170px;opacity:.3;animation-delay:-5s}
+.orb.o3{width:440px;height:440px;background:#0ea5e9;bottom:-180px;left:28%;opacity:.2;animation-delay:-9s}
+@keyframes orbFloat{
+  0%{transform:translate3d(0,0,0) scale(1)}
+  100%{transform:translate3d(30px,-35px,0) scale(1.08)}
+}
+
+/* Language Gate Modal on Load */
+.lang-modal{
+  position:fixed;inset:0;z-index:999;
+  display:flex;align-items:center;justify-content:center;padding:20px;
+  background:rgba(7,5,16,.84);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+  transition:opacity .38s ease,visibility .38s ease;
+}
+.lang-modal.hidden{opacity:0;visibility:hidden;pointer-events:none}
+.lang-box{
+  width:min(460px,100%);
+  background:linear-gradient(155deg,rgba(36,28,66,.95),rgba(17,13,34,.96));
+  border:1px solid rgba(167,139,250,.38);border-radius:30px;padding:34px 28px;text-align:center;
+  box-shadow:0 40px 90px -15px rgba(0,0,0,.9),0 0 60px -15px rgba(139,92,246,.55),inset 0 1px 1px rgba(255,255,255,.2);
+  transform:perspective(900px) rotateX(0deg) scale(1);
+  animation:popIn .45s cubic-bezier(.22,1,.36,1);
+}
+@keyframes popIn{from{opacity:0;transform:perspective(900px) rotateX(12deg) translateY(22px) scale(.94)}to{opacity:1;transform:perspective(900px) rotateX(0) translateY(0) scale(1)}}
+.lang-box img{width:68px;height:68px;border-radius:20px;margin:0 auto 16px;box-shadow:0 16px 36px -8px rgba(139,92,246,.8)}
+.lang-box h2{font-size:1.55rem;margin-bottom:6px;line-height:1.3}
+.lang-box p{color:var(--mute);font-size:.96rem;margin-bottom:24px}
+.lang-choices{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.lang-btn{
+  cursor:pointer;border:1px solid rgba(167,139,250,.32);border-radius:20px;padding:18px 14px;
+  background:linear-gradient(155deg,rgba(139,92,246,.18),rgba(24,19,43,.85));
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  box-shadow:0 12px 26px -10px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.16);
+  transition:transform .22s,border-color .22s,box-shadow .22s,background .22s;
+}
+.lang-btn:hover{
+  transform:translateY(-4px) scale(1.02);border-color:#c4b5fd;
+  background:linear-gradient(155deg,rgba(139,92,246,.36),rgba(34,25,62,.95));
+  box-shadow:0 20px 34px -10px rgba(139,92,246,.65),inset 0 1px 0 rgba(255,255,255,.28);
+}
+.lang-btn strong{font-size:1.15rem;color:#fff}
+.lang-btn span{font-size:.82rem;color:var(--mute)}
+
+/* Nav */
+nav{position:sticky;top:0;z-index:40;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);background:rgba(9,7,20,.68);border-bottom:1px solid var(--line)}
+nav .w{display:flex;align-items:center;justify-content:space-between;height:66px;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.18rem;text-decoration:none}
+.brand img{width:38px;height:38px;border-radius:11px;box-shadow:0 6px 18px -4px rgba(139,92,246,.7)}
+.nav-links{display:flex;align-items:center;gap:20px;font-size:.94rem;color:var(--mute)}
+.nav-links a{text-decoration:none;transition:color .2s}
+.nav-links a:hover{color:var(--ink)}
+.lang-switch{
+  display:inline-flex;align-items:center;gap:4px;background:rgba(255,255,255,.06);
+  border:1px solid var(--line);border-radius:99px;padding:3px;
+}
+.lang-switch button{
+  cursor:pointer;border:0;background:transparent;color:var(--mute);font-size:.82rem;font-weight:600;
+  padding:5px 11px;border-radius:99px;transition:all .2s;
+}
+.lang-switch button.active{background:var(--grad);color:#fff;box-shadow:0 4px 12px rgba(139,92,246,.5)}
+.pill{
+  display:inline-flex;align-items:center;gap:8px;background:var(--grad);color:#fff!important;
+  font-weight:600;text-decoration:none;padding:9px 20px;border-radius:99px;
+  box-shadow:0 8px 24px -6px rgba(139,92,246,.75),inset 0 1px 0 rgba(255,255,255,.28);
+  transition:transform .2s,box-shadow .2s;
+}
+.pill:hover{transform:translateY(-2px);box-shadow:0 12px 30px -6px rgba(139,92,246,.95)}
+
+/* Hero */
+.hero{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center;padding:64px 22px 86px}
+.tag{
+  display:inline-flex;align-items:center;gap:9px;
+  background:rgba(139,92,246,.15);border:1px solid rgba(167,139,250,.38);
+  color:#d8b4fe;font-size:.88rem;padding:6px 15px;border-radius:99px;margin-bottom:20px;
+  box-shadow:0 10px 26px -10px rgba(139,92,246,.6);
+}
+.tag b{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(34,197,94,.7);animation:pulse 2s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 9px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+h1{font-size:clamp(2.45rem,6.2vw,4.35rem);line-height:1.16;font-weight:700;letter-spacing:-.015em}
+h1 em{font-style:normal;background:var(--grad2);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{color:var(--mute);font-size:1.12rem;margin:18px 0 30px;max-width:32em}
+.cta{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.btn{
+  display:inline-flex;align-items:center;gap:11px;background:var(--grad);color:#fff;text-decoration:none;
+  font-weight:700;font-size:1.02rem;padding:15px 28px;border-radius:99px;border:0;cursor:pointer;
+  box-shadow:0 16px 38px -10px rgba(139,92,246,.88),inset 0 1.5px 0 rgba(255,255,255,.35);
+  transition:transform .22s,box-shadow .22s;
+}
+.btn:hover{transform:translateY(-3px) scale(1.015);box-shadow:0 22px 46px -10px rgba(139,92,246,1),inset 0 1.5px 0 rgba(255,255,255,.38)}
+.btn.ghost{background:rgba(255,255,255,.04);border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.08);color:var(--ink);font-weight:600}
+.btn.ghost:hover{background:rgba(255,255,255,.09);border-color:var(--line2)}
+.btn:focus-visible,.pill:focus-visible,summary:focus-visible,.lock:focus-visible,.voice-play:focus-visible,.lang-btn:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
+.meta span{font-size:.86rem;color:var(--mute);background:rgba(255,255,255,.05);border:1px solid var(--line);padding:5px 14px;border-radius:99px;backdrop-filter:blur(8px)}
+
+/* 3D Interactive Phone Mockup */
+.stage{
+  position:relative;display:flex;justify-content:center;align-items:center;
+  perspective:1300px;transform-style:preserve-3d;padding:18px 0;
+}
+.stage::before{
+  content:"";position:absolute;inset:6% 8%;
+  background:radial-gradient(circle,rgba(139,92,246,.52),rgba(232,121,249,.18) 45%,transparent 70%);
+  filter:blur(46px);transform:translateZ(-60px);
+}
+.phone-wrap{
+  transform-style:preserve-3d;transition:transform .16s ease-out;
+  will-change:transform;position:relative;
+}
+.phone{
+  position:relative;width:316px;border-radius:46px;padding:12px;
+  background:linear-gradient(145deg,#4e4376,#1d1734 45%,#100c20);
+  box-shadow:
+    0 46px 90px -18px rgba(0,0,0,.88),
+    0 0 0 1px rgba(255,255,255,.18) inset,
+    0 0 50px -12px rgba(139,92,246,.55);
+  transform-style:preserve-3d;
+  animation:phoneFloat 6s ease-in-out infinite;
+}
+@keyframes phoneFloat{
+  0%,100%{transform:rotateY(-7deg) rotateX(4deg) translateY(0)}
+  50%{transform:rotateY(-4deg) rotateX(6deg) translateY(-11px)}
+}
+.screen{
+  background:radial-gradient(circle at 80% 10%,rgba(139,92,246,.14),transparent 45%),linear-gradient(180deg,#151125,#0b0816);
+  border-radius:36px;overflow:hidden;min-height:560px;display:flex;flex-direction:column;
+  border:1px solid rgba(255,255,255,.07);
+}
+.notch{width:96px;height:22px;background:#05040a;border-radius:0 0 16px 16px;margin:0 auto;position:relative}
+.notch::after{content:"";position:absolute;right:18px;top:7px;width:8px;height:8px;border-radius:50%;background:#1e1b4b;box-shadow:inset 0 0 2px #8b5cf6}
+.top{display:flex;align-items:center;justify-content:space-between;padding:11px 15px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.02)}
+.top-left{display:flex;align-items:center;gap:10px}
+.top-left img{width:38px;height:38px;border-radius:50%;object-fit:cover;background:#fff;box-shadow:0 4px 12px rgba(139,92,246,.4)}
+.top-left div{line-height:1.22}
+.top-left strong{display:block;font-size:.95rem}
+.top-left small{color:var(--ok);font-size:.75rem;display:flex;align-items:center;gap:4px}
+.e2e-mini{font-size:.7rem;color:#c4b5fd;background:rgba(139,92,246,.18);border:1px solid rgba(167,139,250,.35);padding:3px 8px;border-radius:99px}
+
+.msgs{flex:1;padding:12px 12px 6px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.m{
+  max-width:85%;padding:8px 12px;font-size:.87rem;line-height:1.45;border-radius:17px;
+  opacity:0;transform:translateY(10px);animation:in .45s forwards;position:relative;
+  box-shadow:0 6px 18px -6px rgba(0,0,0,.45);
+}
+.m:nth-child(1){animation-delay:.2s}.m:nth-child(2){animation-delay:.7s}.m:nth-child(3){animation-delay:1.2s}.m:nth-child(4){animation-delay:1.7s}.m:nth-child(5){animation-delay:2.2s}
+@keyframes in{to{opacity:1;transform:none}}
+.m.them{background:linear-gradient(145deg,#2a2240,#201a32);align-self:flex-start;border-bottom-left-radius:5px;border:1px solid rgba(255,255,255,.07)}
+.m.me{background:var(--grad);align-self:flex-end;border-bottom-right-radius:5px;color:#fff;box-shadow:0 8px 20px -6px rgba(139,92,246,.6)}
+.m-meta{display:flex;align-items:center;justify-content:flex-end;gap:4px;font-size:.66rem;opacity:.75;margin-top:3px}
+.ticks{color:#93c5fd;font-weight:700;letter-spacing:-1px}
+.m.k{font-family:ui-monospace,Menlo,monospace;font-size:.73rem;word-break:break-all}
+
+/* Photo Bubble inside Phone */
+.m-photo{padding:5px;max-width:84%}
+.photo-box{
+  position:relative;border-radius:13px;overflow:hidden;border:1px solid rgba(255,255,255,.15);
+  background:#130e24;
+}
+.photo-box svg{display:block;width:100%;height:106px}
+.photo-cipher{
+  position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:4px;
+  background:rgba(15,11,28,.86);backdrop-filter:blur(8px);font-family:ui-monospace,Menlo,monospace;font-size:.7rem;color:#c4b5fd;padding:8px;text-align:center;
+}
+.m.k .photo-cipher{display:flex}
+.photo-cap{padding:5px 7px 2px;font-size:.82rem}
+
+/* Voice Note Bubble inside Phone */
+.m-voice{min-width:214px;padding:9px 11px}
+.voice-row{display:flex;align-items:center;gap:9px}
+.voice-play{
+  width:32px;height:32px;border-radius:50%;border:0;cursor:pointer;flex-shrink:0;
+  background:linear-gradient(135deg,#a78bfa,#7c3aed);color:#fff;
+  display:grid;place-items:center;box-shadow:0 4px 12px rgba(139,92,246,.55);transition:transform .15s;
+}
+.voice-play:hover{transform:scale(1.08)}
+.voice-waves{display:flex;align-items:center;gap:2.5px;height:24px;flex:1}
+.voice-waves i{display:block;width:3px;border-radius:3px;background:rgba(196,181,253,.45);transition:background .2s,height .2s}
+.voice-waves i.active{background:#c4b5fd}
+.voice-waves.playing i{animation:wavePulse .75s ease-in-out infinite alternate}
+.voice-waves.playing i:nth-child(odd){animation-delay:.15s}
+.voice-waves.playing i:nth-child(3n){animation-delay:.3s}
+@keyframes wavePulse{0%{transform:scaleY(.55)}100%{transform:scaleY(1.15)}}
+.voice-dur{font-size:.7rem;color:var(--mute);font-variant-numeric:tabular-nums;min-width:28px;text-align:right}
+.voice-cipher{display:none;font-family:ui-monospace,Menlo,monospace;font-size:.72rem;word-break:break-all;color:#ddd6fe}
+.m.k .voice-row{display:none}
+.m.k .voice-cipher{display:block}
+
+.typing{display:flex;gap:4px;padding:9px 13px;background:#241d38;border-radius:16px;border-bottom-left-radius:5px;align-self:flex-start;opacity:0;animation:in .4s 2.7s forwards}
+.typing i{width:6px;height:6px;border-radius:50%;background:#a78bfa;animation:bounce 1.1s infinite}
+.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+@keyframes bounce{40%{transform:translateY(-4px);opacity:.45}}
+
+.lock{
+  margin:8px 12px 13px;font-size:.86rem;font-weight:600;cursor:pointer;color:#ede9fe;
+  background:linear-gradient(135deg,rgba(139,92,246,.28),rgba(109,40,217,.22));
+  border:1px solid rgba(167,139,250,.48);border-radius:14px;padding:9px 12px;
+  transition:background .2s,transform .18s;
+}
+.lock:hover{background:rgba(139,92,246,.4);transform:translateY(-1px)}
+
+/* 3D Floating Badges around Phone */
+.badge{
+  position:absolute;background:rgba(24,19,43,.86);backdrop-filter:blur(12px);
+  border:1px solid rgba(167,139,250,.35);border-radius:16px;padding:9px 15px;font-size:.84rem;font-weight:600;
+  box-shadow:0 18px 38px -10px rgba(0,0,0,.75),inset 0 1px 0 rgba(255,255,255,.16);
+  display:flex;align-items:center;gap:8px;transform:translateZ(48px);
+  animation:floatBadge 7s ease-in-out infinite;
+}
+.badge.a{left:-28px;top:16%}
+.badge.b{right:-24px;bottom:24%;animation-delay:-2.5s}
+.badge.c{left:-14px;bottom:8%;animation-delay:-4.5s}
+@keyframes floatBadge{50%{transform:translateZ(56px) translateY(-10px)}}
+
+/* Sections */
+section{padding:82px 0}
+.eyebrow{color:#c4b5fd;font-weight:700;font-size:.88rem;letter-spacing:.06em;text-transform:uppercase;margin-bottom:8px}
+h2{font-size:clamp(1.85rem,4vw,2.75rem);line-height:1.25;font-weight:700;margin-bottom:12px}
+.sub{color:var(--mute);max-width:40em;margin-bottom:38px}
+
+/* 3D Auto-Sliding Features Carousel */
+.slider-wrap{position:relative;overflow:hidden;padding:18px 0 28px;margin:0 -12px;
+  mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent);
+  -webkit-mask-image:linear-gradient(to right,transparent,#000 6%,#000 94%,transparent);
+}
+.slider-track{
+  display:flex;gap:18px;width:max-content;padding:6px 12px;
+  animation:slideLoop 38s linear infinite;will-change:transform;
+}
+.slider-wrap:hover .slider-track,.slider-wrap.paused .slider-track{animation-play-state:paused}
+@keyframes slideLoop{
+  0%{transform:translate3d(0,0,0)}
+  100%{transform:translate3d(-50%,0,0)}
+}
+.fcard{
+  width:296px;flex-shrink:0;
+  background:linear-gradient(155deg,var(--card2),var(--card));
+  border:1px solid var(--line);border-radius:24px;padding:24px;
+  position:relative;overflow:hidden;transform-style:preserve-3d;
+  box-shadow:0 20px 44px -18px rgba(0,0,0,.78),inset 0 1px 0 rgba(255,255,255,.14);
+  transition:transform .3s cubic-bezier(.22,1,.36,1),border-color .3s,box-shadow .3s;
+}
+.fcard:hover{
+  transform:perspective(900px) rotateX(5deg) rotateY(-5deg) translateY(-8px) scale(1.02);
+  border-color:rgba(196,181,253,.55);
+  box-shadow:0 30px 60px -16px rgba(139,92,246,.45),inset 0 1px 0 rgba(255,255,255,.26);
+}
+.fcard::after{
+  content:"";position:absolute;width:150px;height:150px;right:-50px;top:-50px;
+  background:radial-gradient(circle,rgba(139,92,246,.32),transparent 70%);opacity:0;transition:opacity .3s;
+}
+.fcard:hover::after{opacity:1}
+.ic{
+  width:48px;height:48px;border-radius:15px;display:grid;place-items:center;
+  background:linear-gradient(135deg,rgba(139,92,246,.28),rgba(109,40,217,.16));
+  border:1px solid rgba(167,139,250,.4);margin-bottom:16px;
+  box-shadow:0 10px 22px -8px rgba(139,92,246,.6);
+}
+.ic svg{width:24px;height:24px;stroke:#ddd6fe;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.fcard h3{font-size:1.12rem;font-weight:700;margin-bottom:6px;line-height:1.35}
+.fcard p{color:var(--mute);font-size:.94rem;line-height:1.58}
+.note{margin-top:10px;font-size:.8rem;color:#9d94c2}
+.slider-controls{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:8px}
+.sbtn{
+  cursor:pointer;border:1px solid var(--line);background:rgba(255,255,255,.05);color:var(--ink);
+  border-radius:99px;padding:7px 16px;font-size:.86rem;font-weight:600;transition:all .2s;
+}
+.sbtn:hover{background:rgba(139,92,246,.22);border-color:var(--line2)}
+
+/* 3D Download Platforms Grid */
+.platforms{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.pcard{
+  background:linear-gradient(160deg,var(--card2),var(--card));
+  border:1px solid var(--line);border-radius:26px;padding:28px 24px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:18px;
+  box-shadow:0 24px 50px -20px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.15);
+  transition:transform .28s,border-color .28s,box-shadow .28s;
+}
+.pcard.live{border-color:rgba(167,139,250,.45);background:linear-gradient(160deg,rgba(49,33,92,.82),rgba(21,16,42,.92))}
+.pcard:hover{transform:perspective(900px) rotateX(4deg) translateY(-6px);border-color:rgba(196,181,253,.6);box-shadow:0 30px 60px -18px rgba(139,92,246,.42)}
+.p-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.p-icon{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;background:rgba(255,255,255,.07);border:1px solid var(--line)}
+.pcard.live .p-icon{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.4)}
+.p-badge{font-size:.78rem;font-weight:700;padding:4px 12px;border-radius:99px;background:rgba(255,255,255,.07);color:var(--mute);border:1px solid var(--line)}
+.pcard.live .p-badge{background:rgba(34,197,94,.16);color:#86efac;border-color:rgba(34,197,94,.4)}
+.pcard h3{font-size:1.3rem;font-weight:700;margin-bottom:4px}
+.pcard p{color:var(--mute);font-size:.93rem}
+.p-foot{margin-top:4px}
+.p-soon{
+  display:flex;align-items:center;justify-content:center;width:100%;padding:12px 16px;border-radius:14px;
+  background:rgba(255,255,255,.04);border:1px dashed rgba(255,255,255,.16);color:var(--mute);font-size:.9rem;font-weight:600;
+}
+
+/* Steps */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;counter-reset:s}
+.step{
+  background:linear-gradient(155deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:24px;padding:28px;
+  position:relative;counter-increment:s;
+  box-shadow:0 20px 44px -18px rgba(0,0,0,.72),inset 0 1px 0 rgba(255,255,255,.12);
+  transition:transform .25s,border-color .25s;
+}
+.step:hover{transform:translateY(-5px);border-color:var(--line2)}
+.step::before{
+  content:counter(s);font-family:'Space Grotesk',sans-serif;display:grid;place-items:center;
+  width:46px;height:46px;border-radius:14px;background:var(--grad);font-weight:700;font-size:1.15rem;margin-bottom:16px;
+  box-shadow:0 12px 26px -8px rgba(139,92,246,.85);
+}
+.step h3{font-size:1.08rem;font-weight:700;margin-bottom:6px}
+.step p{color:var(--mute);font-size:.95rem}
+
+/* Roadmap */
+.road{list-style:none;position:relative;padding-left:36px;max-width:680px}
+.road::before{content:"";position:absolute;left:9px;top:8px;bottom:8px;width:2px;background:linear-gradient(var(--brand),rgba(139,92,246,.12))}
+.road li{position:relative;padding-bottom:28px}
+.road li::before{content:"";position:absolute;left:-36px;top:8px;width:20px;height:20px;border-radius:50%;background:var(--bg);border:3px solid var(--brand);box-shadow:0 0 0 5px rgba(139,92,246,.22)}
+.road h3{font-size:1.12rem;font-weight:700;margin-bottom:4px}
+.road p{color:var(--mute)}
+
+/* Detailed FAQ */
+.faq{max-width:820px}
+details{
+  background:linear-gradient(155deg,var(--card2),var(--card));border:1px solid var(--line);
+  border-radius:20px;padding:4px 22px;margin-bottom:13px;
+  box-shadow:0 14px 32px -16px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.1);
+  transition:border-color .22s,transform .22s;
+}
+details[open]{border-color:rgba(167,139,250,.52)}
+summary{cursor:pointer;font-weight:700;font-size:1.03rem;list-style:none;padding:17px 0;display:flex;justify-content:space-between;gap:16px;align-items:center}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:1.55rem;color:#c4b5fd;line-height:1;transition:transform .25s;flex-shrink:0}
+details[open] summary::after{transform:rotate(45deg)}
+details p{color:var(--mute);padding-bottom:18px;font-size:.96rem;line-height:1.72}
+
+/* Developer Contact Card */
+.contact-card{
+  display:grid;grid-template-columns:1.15fr .85fr;gap:28px;align-items:center;
+  border-radius:30px;padding:34px 30px;
+  background:linear-gradient(145deg,rgba(36,26,68,.88),rgba(18,14,34,.92));
+  border:1px solid rgba(167,139,250,.35);
+  box-shadow:0 28px 60px -20px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.18);
+}
+.mail-chip{
+  display:inline-flex;align-items:center;gap:12px;text-decoration:none;
+  padding:14px 20px;border-radius:18px;
+  background:rgba(139,92,246,.18);border:1px solid rgba(196,181,253,.45);
+  font-weight:700;color:#fff;word-break:break-all;
+  box-shadow:0 14px 32px -12px rgba(139,92,246,.7);
+  transition:transform .2s,background .2s,box-shadow .2s;
+}
+.mail-chip:hover{transform:translateY(-3px);background:rgba(139,92,246,.32);box-shadow:0 18px 38px -10px rgba(139,92,246,.95)}
+.contact-actions{display:flex;flex-direction:column;gap:12px;align-items:flex-end}
+.sub-actions{display:flex;flex-wrap:wrap;gap:10px}
+.mini-btn{
+  cursor:pointer;text-decoration:none;font-size:.86rem;font-weight:600;
+  padding:8px 15px;border-radius:99px;background:rgba(255,255,255,.06);border:1px solid var(--line);
+  transition:background .2s,border-color .2s;
+}
+.mini-btn:hover{background:rgba(255,255,255,.13);border-color:var(--line2)}
+
+/* Final CTA */
+.final{
+  text-align:center;border-radius:34px;padding:62px 24px;
+  background:radial-gradient(120% 140% at 50% 0%,rgba(139,92,246,.48),rgba(20,16,36,.95) 72%);
+  border:1px solid rgba(167,139,250,.36);position:relative;overflow:hidden;
+  box-shadow:0 34px 80px -20px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.2);
+}
+.final img{width:88px;height:88px;border-radius:24px;margin:0 auto 20px;box-shadow:0 22px 50px -10px rgba(139,92,246,.85)}
+.final h2{margin-bottom:8px}
+.final p{color:var(--mute);margin-bottom:26px}
+
+footer{border-top:1px solid var(--line);padding:34px 0;text-align:center;color:var(--mute);font-size:.94rem}
+footer strong{color:var(--ink)}
+footer a{color:#c4b5fd;text-decoration:none}
+footer a:hover{text-decoration:underline}
+footer small{display:block;opacity:.72;margin-top:6px}
+
+.rv{opacity:0;transform:translateY(22px);transition:opacity .65s,transform .65s}
+.rv.on{opacity:1;transform:none}
+
+@media(max-width:960px){
+  .hero{grid-template-columns:1fr;padding-top:42px;gap:52px;text-align:center}
+  .lead{margin-left:auto;margin-right:auto}
+  .cta,.meta{justify-content:center}
+  .platforms,.steps{grid-template-columns:1fr}
+  .contact-card{grid-template-columns:1fr;text-align:center}
+  .contact-actions{align-items:center}
+  .nav-links a:not(.pill){display:none}
+}
+@media(max-width:560px){
+  section{padding:58px 0}
+  .badge{display:none}
+  .btn{width:100%;justify-content:center}
+  .phone{width:288px}
+  .lang-choices{grid-template-columns:1fr}
+  .fcard{width:268px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+  .m,.typing,.rv{opacity:1!important;transform:none!important}
+  .slider-wrap{overflow-x:auto}
+  .slider-track{width:auto}
+}
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true">
+  <div class="bg-grid"></div>
+  <div class="orb o1"></div>
+  <div class="orb o2"></div>
+  <div class="orb o3"></div>
+</div>
+
+<!-- Language Picker on Load -->
+<div class="lang-modal" id="langModal" role="dialog" aria-modal="true" aria-labelledby="langModalTitle">
+  <div class="lang-box">
+    <img src="logo.png" alt="Mew Chat">
+    <h2 id="langModalTitle">আপনার ভাষা বেছে নিন · Choose Language</h2>
+    <p>Mew Chat ওয়েবসাইটটি আপনি কোন ভাষায় দেখতে চান?</p>
+    <div class="lang-choices">
+      <button class="lang-btn" type="button" data-pick-lang="bn">
+        <strong>🇧🇩 বাংলা</strong>
+        <span>বাংলায় সম্পূর্ণ ওয়েবসাইট</span>
+      </button>
+      <button class="lang-btn" type="button" data-pick-lang="en">
+        <strong>🇬🇧 English</strong>
+        <span>View full website in English</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<nav>
+  <div class="w">
+    <a class="brand" href="#top"><img src="logo.png" alt="Mew Chat" width="38" height="38"><span class="eng">Mew Chat</span></a>
+    <div class="nav-links">
+      <a href="#features" data-i18n="navFeatures">ফিচার</a>
+      <a href="#platforms" data-i18n="navDownload">ডাউনলোড</a>
+      <a href="#install" data-i18n="navInstall">ইনস্টল</a>
+      <a href="#faq" data-i18n="navFaq">প্রশ্ন</a>
+      <a href="#contact" data-i18n="navContact">যোগাযোগ</a>
+      <div class="lang-switch" role="group" aria-label="Language switch">
+        <button type="button" id="btnBn" class="active">বাংলা</button>
+        <button type="button" id="btnEn">EN</button>
+      </div>
+      <a class="pill" href="#platforms" data-i18n="navCta">ডাউনলোড</a>
+    </div>
+  </div>
+</nav>
+
+<main id="top">
+<div class="w hero">
+  <div>
+    <span class="tag"><b></b><span data-i18n="heroTag">Android-এর জন্য এখন উপলব্ধ</span></span>
+    <h1 id="heroTitle">কথা হোক <em>নিজেদের মতো</em></h1>
+    <p class="lead" data-i18n="heroLead">এনক্রিপ্টেড মেসেজ, ভয়েস নোট, ছবি শেয়ারিং, অ্যাপ লক আর স্মার্ট AI ফিচার—একটি পরিচ্ছন্ন চ্যাট অ্যাপে।</p>
+    <div class="cta">
+      <a class="btn" href="https://drive.google.com/uc?export=download&amp;id=1S60uk-hOROAa9qlVattuUQC_NP8WRpEe">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
+        <span data-i18n="heroBtnDownload">APK ডাউনলোড করুন</span>
+      </a>
+      <a class="btn ghost" href="#install" data-i18n="heroBtnInstall">কীভাবে ইনস্টল করব?</a>
+    </div>
+    <div class="meta">
+      <span data-i18n="metaVersion">ভার্সন 4.0</span>
+      <span data-i18n="metaSize">প্রায় 26 MB</span>
+      <span>Android 7.0+</span>
+    </div>
+  </div>
+
+  <!-- 3D Interactive Phone Stage -->
+  <div class="stage" id="phoneStage">
+    <div class="phone-wrap" id="phoneWrap">
+      <div class="phone">
+        <div class="screen" id="chat">
+          <div class="notch"></div>
+          <div class="top">
+            <div class="top-left">
+              <img src="icon-192.png" alt="Mew Chat">
+              <div><strong class="eng">Mew Chat</strong><small data-i18n="chatOnline">● অনলাইন</small></div>
+            </div>
+            <span class="e2e-mini">🔒 E2EE</span>
+          </div>
+          <div class="msgs">
+            <div class="m them">
+              <span class="m-txt" data-msg="0">পৌঁছে গেছ?</span>
+              <div class="m-meta"><span>10:12 PM</span></div>
+            </div>
+
+            <div class="m me">
+              <span class="m-txt" data-msg="1">হ্যাঁ, এইমাত্র 😊</span>
+              <div class="m-meta"><span>10:12 PM</span><span class="ticks">✓✓</span></div>
+            </div>
+
+            <!-- Image Message Bubble -->
+            <div class="m me m-photo" id="photoMsg">
+              <div class="photo-box">
+                <svg viewBox="0 0 240 120" xmlns="http://www.w3.org/2000/svg" aria-label="Shared photo preview">
+                  <defs>
+                    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stop-color="#311068"/>
+                      <stop offset="55%" stop-color="#7c3aed"/>
+                      <stop offset="100%" stop-color="#f472b6"/>
+                    </linearGradient>
+                    <linearGradient id="hill1" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#2e1065"/>
+                      <stop offset="100%" stop-color="#0f0722"/>
+                    </linearGradient>
+                  </defs>
+                  <rect width="240" height="120" fill="url(#sky)"/>
+                  <circle cx="178" cy="36" r="17" fill="#fde68a" opacity=".92"/>
+                  <circle cx="178" cy="36" r="27" fill="#fde68a" opacity=".2"/>
+                  <path d="M0 92 Q52 54 110 82 T240 72 L240 120 L0 120 Z" fill="url(#hill1)" opacity=".85"/>
+                  <path d="M0 104 Q76 74 148 96 T240 88 L240 120 L0 120 Z" fill="#090516"/>
+                </svg>
+                <div class="photo-cipher" id="photoCipher">🔐 AES-256-GCM<br>ENCRYPTED_IMG_88F2.BIN</div>
+              </div>
+              <div class="photo-cap">
+                <span class="m-txt" data-msg="2">সন্ধ্যার আকাশটা দারুণ ✨</span>
+                <div class="m-meta"><span>10:13 PM</span><span class="ticks">✓✓</span></div>
+              </div>
+            </div>
+
+            <!-- Interactive Voice Note Bubble -->
+            <div class="m them m-voice" id="voiceMsg">
+              <div class="voice-row">
+                <button class="voice-play" id="voicePlayBtn" type="button" aria-label="Play voice message">
+                  <svg id="voiceIcon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                </button>
+                <div class="voice-waves" id="voiceWaves" aria-hidden="true">
+                  <i style="height:8px"></i><i style="height:15px"></i><i style="height:21px"></i><i style="height:12px"></i>
+                  <i style="height:19px"></i><i style="height:9px"></i><i style="height:22px"></i><i style="height:14px"></i>
+                  <i style="height:18px"></i><i style="height:10px"></i><i style="height:20px"></i><i style="height:13px"></i>
+                  <i style="height:17px"></i><i style="height:9px"></i>
+                </div>
+                <span class="voice-dur" id="voiceDur">0:14</span>
+              </div>
+              <div class="voice-cipher" id="voiceCipher">🎙️ E2EE_VOICE_PKT==9xK2mQp7</div>
+              <div class="m-meta"><span data-i18n="voiceTag">ভয়েস নোট</span> · <span>10:14 PM</span></div>
+            </div>
+
+            <div class="typing"><i></i><i></i><i></i></div>
+          </div>
+          <button class="lock" id="t" type="button">🔒 এনক্রিপ্ট হলে কেমন দেখায়?</button>
+        </div>
+      </div>
+    </div>
+    <div class="badge a">🔒 <span data-i18n="badgeEnc">এন্ড-টু-এন্ড এনক্রিপ্টেড</span></div>
+    <div class="badge b">🎙️ <span data-i18n="badgeMedia">ভয়েস ও ছবি শেয়ারিং</span></div>
+    <div class="badge c">⚡ <span data-i18n="badgeFast">তাৎক্ষণিক রিপ্লাই</span></div>
+  </div>
+</div>
+
+<!-- Auto-Sliding 3D Features Section -->
+<section id="features">
+  <div class="w">
+    <p class="eyebrow rv" data-i18n="featEyebrow">ফিচার</p>
+    <h2 class="rv" data-i18n="featTitle">যা যা আছে</h2>
+    <p class="sub rv" data-i18n="featSub">প্রতিদিনের চ্যাটের জন্য দরকারি সব আধুনিক ফিচার, এক অ্যাপেই। কার্ডগুলো পাশাপাশি অটো-স্লাইড হচ্ছে।</p>
+  </div>
+
+  <div class="slider-wrap rv" id="featureSlider">
+    <div class="slider-track" id="featureTrack">
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+        <h3 data-i18n="f1Title">এনক্রিপ্টেড মেসেজ</h3>
+        <p data-i18n="f1Desc">প্রতিটি চ্যাটের জন্য আলাদা এন্ড-টু-এন্ড এনক্রিপশন কী—আপনি ও আপনার বন্ধু ছাড়া কেউ পড়তে পারবে না।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></svg></div>
+        <h3 data-i18n="f2Title">ভয়েস নোট ও ট্রান্সক্রিপ্ট</h3>
+        <p data-i18n="f2Desc">ক্রিস্টাল-ক্লিয়ার ভয়েস মেসেজ পাঠান এবং চাইলে ভয়েস নোট লেখা আকারে পড়ে নিন।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-8 8"/></svg></div>
+        <h3 data-i18n="f3Title">ছবি এডিট ও মিডিয়া গ্যালারি</h3>
+        <p data-i18n="f3Desc">পাঠানোর আগেই ছবি ক্রপ ও সুন্দর করুন, আর শেয়ার করা সব ছবি এক জায়গায় দেখুন।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg></div>
+        <h3 data-i18n="f4Title">পিন ও বায়োমেট্রিক লক</h3>
+        <p data-i18n="f4Desc">৪ সংখ্যার পিন এবং ফিঙ্গারপ্রিন্ট বা ফেস আনলক দিয়ে ব্যক্তিগত চ্যাট সুরক্ষিত রাখুন।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4l2-2ZM10 21h4"/></svg></div>
+        <h3 data-i18n="f5Title">নোটিফিকেশন থেকেই উত্তর</h3>
+        <p data-i18n="f5Desc">অ্যাপ না খুলেই সরাসরি নোটিফিকেশন বার থেকে দ্রুত রিপ্লাই দিন।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><path d="m4 5 6 0M7 3v2m0 0c0 4-2 7-4 8m3-4c1 2 3 4 5 5M13 20l4-10 4 10m-6.5-3h5"/></svg></div>
+        <h3 data-i18n="f6Title">স্মার্ট অনুবাদ ও AI রিপ্লাই</h3>
+        <p data-i18n="f6Desc">যেকোনো মেসেজ বাংলা বা ইংরেজিতে অনুবাদ করুন এবং দ্রুত স্মার্ট রিপ্লাই সাজেশন পান।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg></div>
+        <h3 data-i18n="f7Title">অটো ইন-অ্যাপ আপডেট</h3>
+        <p data-i18n="f7Desc">নতুন ভার্সন এলেই অ্যাপের ভেতরে নোটিশ পাবেন—এক ক্লিকেই সরাসরি ডাউনলোড ও ইনস্টল।</p>
+      </div>
+      <div class="fcard">
+        <div class="ic"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></div>
+        <h3 data-i18n="f8Title">ফাস্ট সার্চ ও কাস্টম থিম</h3>
+        <p data-i18n="f8Desc">পুরনো কথা দ্রুত খুঁজে বের করুন, আর পছন্দের থিম ও বাংলা/ইংরেজি ভাষা বেছে নিন।</p>
+      </div>
+    </div>
+  </div>
+  <div class="w">
+    <div class="slider-controls">
+      <button class="sbtn" type="button" id="toggleSlideBtn" data-i18n="pauseSlide">⏸ স্লাইড থামান</button>
+    </div>
+  </div>
+</section>
+
+<!-- Download Platforms: Android, Windows, iOS -->
+<section id="platforms">
+  <div class="w">
+    <p class="eyebrow rv" data-i18n="platEyebrow">ডাউনলোড প্ল্যাটফর্ম</p>
+    <h2 class="rv" data-i18n="platTitle">আপনার ডিভাইস অনুযায়ী বেছে নিন</h2>
+    <p class="sub rv" data-i18n="platSub">Android-এর জন্য APK এখনই ডাউনলোড করা যাবে। Windows ও iOS সংস্করণের কাজ দ্রুত এগোচ্ছে।</p>
+
+    <div class="platforms">
+      <!-- Android -->
+      <div class="pcard live rv">
+        <div>
+          <div class="p-head">
+            <div class="p-icon">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 10v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7Z"/>
+                <path d="M7 10a5 5 0 0 1 10 0"/>
+                <path d="m8 3 1.5 2.5M16 3l-1.5 2.5"/>
+                <path d="M2 11v4M22 11v4M9 18v3M15 18v3"/>
+              </svg>
+            </div>
+            <span class="p-badge" data-i18n="platAvailable">এখনই উপলব্ধ</span>
+          </div>
+          <h3 style="margin-top:16px">Android</h3>
+          <p data-i18n="platAndroidDesc">ভার্সন 4.0 · প্রায় 26 MB · Android 7.0 বা তার উপরের সব ফোনের জন্য। ইন-অ্যাপ আপডেট সাপোর্টসহ।</p>
+        </div>
+        <div class="p-foot">
+          <a class="btn" style="width:100%;justify-content:center" href="https://drive.google.com/uc?export=download&amp;id=1S60uk-hOROAa9qlVattuUQC_NP8WRpEe">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
+            <span data-i18n="heroBtnDownload">APK ডাউনলোড করুন</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Windows -->
+      <div class="pcard rv">
+        <div>
+          <div class="p-head">
+            <div class="p-icon">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="1.9" stroke-linejoin="round">
+                <path d="M3 5.5 11 4.2v7.3H3V5.5ZM12.5 4 21 2.7v8.8h-8.5V4ZM3 12.8h8v7.1L3 18.7v-5.9ZM12.5 12.8H21V21l-8.5-1.2v-7Z"/>
+              </svg>
+            </div>
+            <span class="p-badge" data-i18n="platSoon">শীঘ্রই আসছে</span>
+          </div>
+          <h3 style="margin-top:16px">Windows</h3>
+          <p data-i18n="platWinDesc">Windows 10 ও 11 (64-bit) ডেস্কটপ অ্যাপ—বড় স্ক্রিনে এনক্রিপ্টেড চ্যাট, ফাইল ও ভয়েস মেসেজ সিঙ্ক।</p>
+        </div>
+        <div class="p-foot">
+          <div class="p-soon" data-i18n="platSoonBtn">⏳ ডেভেলপমেন্ট চলছে · শীঘ্রই আসছে</div>
+        </div>
+      </div>
+
+      <!-- iOS -->
+      <div class="pcard rv">
+        <div>
+          <div class="p-head">
+            <div class="p-icon">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#e9d5ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="2" width="12" height="20" rx="3"/>
+                <path d="M10 5h4M12 18h.01"/>
+              </svg>
+            </div>
+            <span class="p-badge" data-i18n="platSoon">শীঘ্রই আসছে</span>
+          </div>
+          <h3 style="margin-top:16px">iOS (iPhone &amp; iPad)</h3>
+          <p data-i18n="platIosDesc">iOS 15+ ডিভাইসের জন্য নেটিভ অ্যাপ—Face ID লক, দ্রুত নোটিফিকেশন ও ক্রস-ডিভাইস চ্যাট।</p>
+        </div>
+        <div class="p-foot">
+          <div class="p-soon" data-i18n="platSoonBtn">⏳ ডেভেলপমেন্ট চলছে · শীঘ্রই আসছে</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Install Steps -->
+<section id="install">
+  <div class="w">
+    <p class="eyebrow rv" data-i18n="instEyebrow">ইনস্টল গাইড</p>
+    <h2 class="rv" data-i18n="instTitle">ইনস্টল করবেন যেভাবে</h2>
+    <p class="sub rv" data-i18n="instSub">মাত্র ৩টি সহজ ধাপেই ফোনে Mew Chat চালু করুন।</p>
+    <div class="steps">
+      <div class="step rv"><h3 data-i18n="s1Title">APK ফাইল নামান</h3><p data-i18n="s1Desc">উপরের Android ডাউনলোড বাটনে চাপ দিয়ে সরাসরি APK ফাইলটি ডাউনলোড করুন।</p></div>
+      <div class="step rv"><h3 data-i18n="s2Title">অনুমতি চালু করুন</h3><p data-i18n="s2Desc">ডাউনলোড হওয়া ফাইলটি ওপেন করুন। ফোন অনুমতি চাইলে ব্রাউজারের জন্য “Install unknown apps” চালু করে দিন।</p></div>
+      <div class="step rv"><h3 data-i18n="s3Title">ইনস্টল ও সেটআপ</h3><p data-i18n="s3Desc">ইনস্টল হয়ে গেলে চাইলে অনুমতিটি আবার বন্ধ করে দিন এবং ফোন নম্বর দিয়ে অ্যাকাউন্ট খুলুন।</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- Roadmap -->
+<section>
+  <div class="w">
+    <p class="eyebrow rv" data-i18n="roadEyebrow">রোডম্যাপ</p>
+    <h2 class="rv" data-i18n="roadTitle">সামনে যা আসছে</h2>
+    <p class="sub rv" data-i18n="roadSub">আপনাদের ফিডব্যাক অনুযায়ী অ্যাপটি নিয়মিত আরও উন্নত করা হচ্ছে।</p>
+    <ul class="road">
+      <li class="rv"><h3 data-i18n="r1Title">পরের ধাপ</h3><p data-i18n="r1Desc">আরও শক্তিশালী নিরাপত্তা, সুপার-ফাস্ট মেসেজ ডেলিভারি এবং উন্নত মিডিয়া শেয়ারিং।</p></li>
+      <li class="rv"><h3 data-i18n="r2Title">এরপর</h3><p data-i18n="r2Desc">এনক্রিপ্টেড এইচডি ভয়েস ও ভিডিও কলিং সুবিধা।</p></li>
+      <li class="rv"><h3 data-i18n="r3Title">ভবিষ্যতে</h3><p data-i18n="r3Desc">Windows ডেস্কটপ, iOS (iPhone) অ্যাপ এবং ওয়েব সংস্করণ।</p></li>
+    </ul>
+  </div>
+</section>
+
+<!-- Detailed FAQ -->
+<section id="faq">
+  <div class="w">
+    <p class="eyebrow rv" data-i18n="faqEyebrow">সাহায্য ও বিস্তারিত তথ্য</p>
+    <h2 class="rv" data-i18n="faqTitle">সাধারণ প্রশ্ন ও উত্তর</h2>
+    <p class="sub rv" data-i18n="faqSub">অ্যাপ ইনস্টল, নিরাপত্তা ও ব্যবহার নিয়ে সাধারণ প্রশ্নগুলোর বিস্তারিত উত্তর।</p>
+    <div class="faq">
+      <details class="rv" open>
+        <summary data-i18n="q1">১. ইনস্টলের সময় Android-এ সতর্কবার্তা কেন আসে এবং অ্যাপটি কি নিরাপদ?</summary>
+        <p data-i18n="a1">Google Play Store-এর বাইরে থেকে যেকোনো বৈধ APK ফাইল ডাউনলোড করলে Android সিস্টেম নিরাপত্তার নিয়ম অনুযায়ী “File might be harmful” বা “Install unknown apps” বার্তা দেখায়—এটি সব বাইরের APK-এর ক্ষেত্রেই স্বাভাবিক। Mew Chat সম্পূর্ণ নিরাপদ, এতে কোনো বিজ্ঞাপন বা অপ্রয়োজনীয় ট্র্যাকার নেই এবং প্রতিটি আপডেট একই ভেরিফাইড সিগনেচার দিয়ে তৈরি করা হয়।</p>
+      </details>
+      <details class="rv">
+        <summary data-i18n="q2">২. iPhone (iOS) বা Windows কম্পিউটারে কি ব্যবহার করা যাবে?</summary>
+        <p data-i18n="a2">বর্তমানে Android 7.0 বা তার উপরের সব ফোনের জন্য Mew Chat পুরোপুরি প্রস্তুত ও ডাউনলোডের জন্য উন্মুক্ত। আমাদের টিম ইতিমধ্যেই Windows (10/11) ডেস্কটপ অ্যাপ এবং iOS (iPhone/iPad) সংস্করণের ওপর কাজ করছে—যাতে ভবিষ্যতে সব ডিভাইস থেকেই একই অ্যাকাউন্টে চ্যাট করা যায়।</p>
+      </details>
+      <details class="rv">
+        <summary data-i18n="q3">৩. অ্যাপ কী কী অনুমতি (Permissions) চায় এবং কেন?</summary>
+        <p data-i18n="a3">Mew Chat শুধু প্রয়োজনীয় অনুমতিই নেয়: (ক) ক্যামেরা — বন্ধুদের সাথে ছবি তুলে পাঠানোর জন্য, (খ) মাইক্রোফোন — ভয়েস নোট রেকর্ড করার জন্য, (গ) নোটিফিকেশন — নতুন মেসেজ এলে তাৎক্ষণিক অ্যালার্ট ও সরাসরি রিপ্লাইয়ের জন্য, এবং (ঘ) ইনস্টল পারমিশন — শুধু অ্যাপের ভেতর থেকে নতুন আপডেট ইনস্টল করার সময় প্রয়োজন হয়। আপনি চাইলে যেকোনো সময় ফোনের সেটিংস থেকে এসব নিয়ন্ত্রণ করতে পারবেন।</p>
+      </details>
+      <details class="rv">
+        <summary data-i18n="q4">৪. আমার মেসেজ, ভয়েস নোট ও ছবি কি আসলেই গোপন থাকে?</summary>
+        <p data-i18n="a4">হ্যাঁ! Mew Chat এন্ড-টু-এন্ড এনক্রিপশন (E2EE) ব্যবহার করে—অর্থাৎ আপনার ও আপনার বন্ধুর ফোনের মধ্যেই মেসেজ লক ও আনলক হয়, মাঝপথে সার্ভার বা অন্য কেউ সেটি পড়তে পারে না। পাশাপাশি আপনি ৪ সংখ্যার পিন লক, ফিঙ্গারপ্রিন্ট লক এবং Disappearing Messages টাইমারও চালু রাখতে পারবেন।</p>
+      </details>
+      <details class="rv">
+        <summary data-i18n="q5">৫. ভবিষ্যতে অ্যাপের নতুন ভার্সন এলে কীভাবে আপডেট করব?</summary>
+        <p data-i18n="a5">আপনাকে বারবার ওয়েবসাইটে এসে খুঁজতে হবে না। Mew Chat-এর ভেতরেই বিল্ট-ইন অটো আপডেট সিস্টেম রয়েছে—যখনই কোনো নতুন ভার্সন আসবে, অ্যাপ ওপেন করলেই স্ক্রিনে আপডেটের নোটিশ ভেসে উঠবে এবং এক ক্লিকেই নতুন ভার্সন ডাউনলোড ও ইনস্টল হয়ে যাবে।</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- Developer Contact -->
+<section id="contact" style="padding-top:20px">
+  <div class="w">
+    <div class="contact-card rv">
+      <div>
+        <p class="eyebrow" data-i18n="devEyebrow">ডেভেলপার যোগাযোগ</p>
+        <h2 data-i18n="devTitle">কোনো সমস্যা বা পরামর্শ আছে?</h2>
+        <p style="color:var(--mute);max-width:34em" data-i18n="devDesc">বাগ রিপোর্ট, নতুন ফিচারের পরামর্শ কিংবা যেকোনো সাহায্যের জন্য সরাসরি ডেভেলপার <strong>Tanjim Hasan</strong>-কে ইমেইল করুন। ইমেইলে ক্লিক করলেই সরাসরি আপনার Gmail খুলবে।</p>
+      </div>
+      <div class="contact-actions">
+        <a class="mail-chip" href="https://mail.google.com/mail/?view=cm&amp;fs=1&amp;to=tanjimhasan832@gmail.com&amp;su=Mew%20Chat%20Feedback" target="_blank" rel="noopener">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+          <span class="eng">tanjimhasan832@gmail.com</span>
+        </a>
+        <div class="sub-actions">
+          <a class="mini-btn" href="mailto:tanjimhasan832@gmail.com" data-i18n="openMailApp">মেইল অ্যাপে খুলুন</a>
+          <button class="mini-btn" type="button" id="copyEmailBtn" data-i18n="copyEmail">ইমেইল কপি করুন</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Final CTA -->
+<section style="padding-top:10px">
+  <div class="w">
+    <div class="final rv">
+      <img src="logo.png" alt="Mew Chat লোগো" width="88" height="88">
+      <h2 data-i18n="finalTitle">আজই শুরু করুন</h2>
+      <p data-i18n="finalMeta">ভার্সন 4.0 · প্রায় 26 MB · Android 7.0+</p>
+      <a class="btn" href="https://drive.google.com/uc?export=download&amp;id=1S60uk-hOROAa9qlVattuUQC_NP8WRpEe">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
+        <span data-i18n="heroBtnDownload">APK ডাউনলোড করুন</span>
+      </a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="w">
+    <p><span data-i18n="devBy">Developed by</span> <strong>Tanjim Hasan</strong> · <a href="https://mail.google.com/mail/?view=cm&amp;fs=1&amp;to=tanjimhasan832@gmail.com" target="_blank" rel="noopener">tanjimhasan832@gmail.com</a></p>
+    <small>© 2026 Mew Chat</small>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var currentLang = 'bn';
+
+  var dict = {
+    bn: {
+      navFeatures: 'ফিচার',
+      navDownload: 'ডাউনলোড',
+      navInstall: 'ইনস্টল',
+      navFaq: 'প্রশ্ন',
+      navContact: 'যোগাযোগ',
+      navCta: 'ডাউনলোড',
+      heroTag: 'Android-এর জন্য এখন উপলব্ধ',
+      heroTitle: 'কথা হোক <em>নিজেদের মতো</em>',
+      heroLead: 'এনক্রিপ্টেড মেসেজ, ভয়েস নোট, ছবি শেয়ারিং, অ্যাপ লক আর স্মার্ট AI ফিচার—একটি পরিচ্ছন্ন চ্যাট অ্যাপে।',
+      heroBtnDownload: 'APK ডাউনলোড করুন',
+      heroBtnInstall: 'কীভাবে ইনস্টল করব?',
+      metaVersion: 'ভার্সন 4.0',
+      metaSize: 'প্রায় 26 MB',
+      chatOnline: '● অনলাইন',
+      voiceTag: 'ভয়েস নোট',
+      lockBtnOff: '🔒 এনক্রিপ্ট হলে কেমন দেখায়?',
+      lockBtnOn: '🔓 আবার পড়ুন',
+      badgeEnc: 'এন্ড-টু-এন্ড এনক্রিপ্টেড',
+      badgeMedia: 'ভয়েস ও ছবি শেয়ারিং',
+      badgeFast: 'তাৎক্ষণিক রিপ্লাই',
+      featEyebrow: 'ফিচার',
+      featTitle: 'যা যা আছে',
+      featSub: 'প্রতিদিনের চ্যাটের জন্য দরকারি সব আধুনিক ফিচার, এক অ্যাপেই। কার্ডগুলো পাশাপাশি অটো-স্লাইড হচ্ছে।',
+      f1Title: 'এনক্রিপ্টেড মেসেজ',
+      f1Desc: 'প্রতিটি চ্যাটের জন্য আলাদা এন্ড-টু-এন্ড এনক্রিপশন কী—আপনি ও আপনার বন্ধু ছাড়া কেউ পড়তে পারবে না।',
+      f2Title: 'ভয়েস নোট ও ট্রান্সক্রিপ্ট',
+      f2Desc: 'ক্রিস্টাল-ক্লিয়ার ভয়েস মেসেজ পাঠান এবং চাইলে ভয়েস নোট লেখা আকারে পড়ে নিন।',
+      f3Title: 'ছবি এডিট ও মিডিয়া গ্যালারি',
+      f3Desc: 'পাঠানোর আগেই ছবি ক্রপ ও সুন্দর করুন, আর শেয়ার করা সব ছবি এক জায়গায় দেখুন।',
+      f4Title: 'পিন ও বায়োমেট্রিক লক',
+      f4Desc: '৪ সংখ্যার পিন এবং ফিঙ্গারপ্রিন্ট বা ফেস আনলক দিয়ে ব্যক্তিগত চ্যাট সুরক্ষিত রাখুন।',
+      f5Title: 'নোটিফিকেশন থেকেই উত্তর',
+      f5Desc: 'অ্যাপ না খুলেই সরাসরি নোটিফিকেশন বার থেকে দ্রুত রিপ্লাই দিন।',
+      f6Title: 'স্মার্ট অনুবাদ ও AI রিপ্লাই',
+      f6Desc: 'যেকোনো মেসেজ বাংলা বা ইংরেজিতে অনুবাদ করুন এবং দ্রুত স্মার্ট রিপ্লাই সাজেশন পান।',
+      f7Title: 'অটো ইন-অ্যাপ আপডেট',
+      f7Desc: 'নতুন ভার্সন এলেই অ্যাপের ভেতরে নোটিশ পাবেন—এক ক্লিকেই সরাসরি ডাউনলোড ও ইনস্টল।',
+      f8Title: 'ফাস্ট সার্চ ও কাস্টম থিম',
+      f8Desc: 'পুরনো কথা দ্রুত খুঁজে বের করুন, আর পছন্দের থিম ও বাংলা/ইংরেজি ভাষা বেছে নিন।',
+      pauseSlide: '⏸ স্লাইড থামান',
+      resumeSlide: '▶ স্লাইড চালু করুন',
+      platEyebrow: 'ডাউনলোড প্ল্যাটফর্ম',
+      platTitle: 'আপনার ডিভাইস অনুযায়ী বেছে নিন',
+      platSub: 'Android-এর জন্য APK এখনই ডাউনলোড করা যাবে। Windows ও iOS সংস্করণের কাজ দ্রুত এগোচ্ছে।',
+      platAvailable: 'এখনই উপলব্ধ',
+      platSoon: 'শীঘ্রই আসছে',
+      platAndroidDesc: 'ভার্সন 4.0 · প্রায় 26 MB · Android 7.0 বা তার উপরের সব ফোনের জন্য। ইন-অ্যাপ আপডেট সাপোর্টসহ।',
+      platWinDesc: 'Windows 10 ও 11 (64-bit) ডেস্কটপ অ্যাপ—বড় স্ক্রিনে এনক্রিপ্টেড চ্যাট, ফাইল ও ভয়েস মেসেজ সিঙ্ক।',
+      platIosDesc: 'iOS 15+ ডিভাইসের জন্য নেটিভ অ্যাপ—Face ID লক, দ্রুত নোটিফিকেশন ও ক্রস-ডিভাইস চ্যাট।',
+      platSoonBtn: '⏳ ডেভেলপমেন্ট চলছে · শীঘ্রই আসছে',
+      instEyebrow: 'ইনস্টল গাইড',
+      instTitle: 'ইনস্টল করবেন যেভাবে',
+      instSub: 'মাত্র ৩টি সহজ ধাপেই ফোনে Mew Chat চালু করুন।',
+      s1Title: 'APK ফাইল নামান',
+      s1Desc: 'উপরের Android ডাউনলোড বাটনে চাপ দিয়ে সরাসরি APK ফাইলটি ডাউনলোড করুন।',
+      s2Title: 'অনুমতি চালু করুন',
+      s2Desc: 'ডাউনলোড হওয়া ফাইলটি ওপেন করুন। ফোন অনুমতি চাইলে ব্রাউজারের জন্য “Install unknown apps” চালু করে দিন।',
+      s3Title: 'ইনস্টল ও সেটআপ',
+      s3Desc: 'ইনস্টল হয়ে গেলে চাইলে অনুমতিটি আবার বন্ধ করে দিন এবং ফোন নম্বর দিয়ে অ্যাকাউন্ট খুলুন।',
+      roadEyebrow: 'রোডম্যাপ',
+      roadTitle: 'সামনে যা আসছে',
+      roadSub: 'আপনাদের ফিডব্যাক অনুযায়ী অ্যাপটি নিয়মিত আরও উন্নত করা হচ্ছে।',
+      r1Title: 'পরের ধাপ',
+      r1Desc: 'আরও শক্তিশালী নিরাপত্তা, সুপার-ফাস্ট মেসেজ ডেলিভারি এবং উন্নত মিডিয়া শেয়ারিং।',
+      r2Title: 'এরপর',
+      r2Desc: 'এনক্রিপ্টেড এইচডি ভয়েস ও ভিডিও কলিং সুবিধা।',
+      r3Title: 'ভবিষ্যতে',
+      r3Desc: 'Windows ডেস্কটপ, iOS (iPhone) অ্যাপ এবং ওয়েব সংস্করণ।',
+      faqEyebrow: 'সাহায্য ও বিস্তারিত তথ্য',
+      faqTitle: 'সাধারণ প্রশ্ন ও উত্তর',
+      faqSub: 'অ্যাপ ইনস্টল, নিরাপত্তা ও ব্যবহার নিয়ে সাধারণ প্রশ্নগুলোর বিস্তারিত উত্তর।',
+      q1: '১. ইনস্টলের সময় Android-এ সতর্কবার্তা কেন আসে এবং অ্যাপটি কি নিরাপদ?',
+      a1: 'Google Play Store-এর বাইরে থেকে যেকোনো বৈধ APK ফাইল ডাউনলোড করলে Android সিস্টেম নিরাপত্তার নিয়ম অনুযায়ী “File might be harmful” বা “Install unknown apps” বার্তা দেখায়—এটি সব বাইরের APK-এর ক্ষেত্রেই স্বাভাবিক। Mew Chat সম্পূর্ণ নিরাপদ, এতে কোনো বিজ্ঞাপন বা অপ্রয়োজনীয় ট্র্যাকার নেই এবং প্রতিটি আপডেট একই ভেরিফাইড সিগনেচার দিয়ে তৈরি করা হয়।',
+      q2: '২. iPhone (iOS) বা Windows কম্পিউটারে কি ব্যবহার করা যাবে?',
+      a2: 'বর্তমানে Android 7.0 বা তার উপরের সব ফোনের জন্য Mew Chat পুরোপুরি প্রস্তুত ও ডাউনলোডের জন্য উন্মুক্ত। আমাদের টিম ইতিমধ্যেই Windows (10/11) ডেস্কটপ অ্যাপ এবং iOS (iPhone/iPad) সংস্করণের ওপর কাজ করছে—যাতে ভবিষ্যতে সব ডিভাইস থেকেই একই অ্যাকাউন্টে চ্যাট করা যায়।',
+      q3: '৩. অ্যাপ কী কী অনুমতি (Permissions) চায় এবং কেন?',
+      a3: 'Mew Chat শুধু প্রয়োজনীয় অনুমতিই নেয়: (ক) ক্যামেরা — বন্ধুদের সাথে ছবি তুলে পাঠানোর জন্য, (খ) মাইক্রোফোন — ভয়েস নোট রেকর্ড করার জন্য, (গ) নোটিফিকেশন — নতুন মেসেজ এলে তাৎক্ষণিক অ্যালার্ট ও সরাসরি রিপ্লাইয়ের জন্য, এবং (ঘ) ইনস্টল পারমিশন — শুধু অ্যাপের ভেতর থেকে নতুন আপডেট ইনস্টল করার সময় প্রয়োজন হয়। আপনি চাইলে যেকোনো সময় ফোনের সেটিংস থেকে এসব নিয়ন্ত্রণ করতে পারবেন।',
+      q4: '৪. আমার মেসেজ, ভয়েস নোট ও ছবি কি আসলেই গোপন থাকে?',
+      a4: 'হ্যাঁ! Mew Chat এন্ড-টু-এন্ড এনক্রিপশন (E2EE) ব্যবহার করে—অর্থাৎ আপনার ও আপনার বন্ধুর ফোনের মধ্যেই মেসেজ লক ও আনলক হয়, মাঝপথে সার্ভার বা অন্য কেউ সেটি পড়তে পারে না। পাশাপাশি আপনি ৪ সংখ্যার পিন লক, ফিঙ্গারপ্রিন্ট লক এবং Disappearing Messages টাইমারও চালু রাখতে পারবেন।',
+      q5: '৫. ভবিষ্যতে অ্যাপের নতুন ভার্সন এলে কীভাবে আপডেট করব?',
+      a5: 'আপনাকে বারবার ওয়েবসাইটে এসে খুঁজতে হবে না। Mew Chat-এর ভেতরেই বিল্ট-ইন অটো আপডেট সিস্টেম রয়েছে—যখনই কোনো নতুন ভার্সন আসবে, অ্যাপ ওপেন করলেই স্ক্রিনে আপডেটের নোটিশ ভেসে উঠবে এবং এক ক্লিকেই নতুন ভার্সন ডাউনলোড ও ইনস্টল হয়ে যাবে।',
+      devEyebrow: 'ডেভেলপার যোগাযোগ',
+      devTitle: 'কোনো সমস্যা বা পরামর্শ আছে?',
+      devDesc: 'বাগ রিপোর্ট, নতুন ফিচারের পরামর্শ কিংবা যেকোনো সাহায্যের জন্য সরাসরি ডেভেলপার <strong>Tanjim Hasan</strong>-কে ইমেইল করুন। ইমেইলে ক্লিক করলেই সরাসরি আপনার Gmail খুলবে।',
+      openMailApp: 'মেইল অ্যাপে খুলুন',
+      copyEmail: 'ইমেইল কপি করুন',
+      copiedEmail: '✓ কপি হয়েছে!',
+      finalTitle: 'আজই শুরু করুন',
+      finalMeta: 'ভার্সন 4.0 · প্রায় 26 MB · Android 7.0+',
+      devBy: 'Developed by',
+      msgs: ['পৌঁছে গেছ?', 'হ্যাঁ, এইমাত্র 😊', 'সন্ধ্যার আকাশটা দারুণ ✨']
+    },
+    en: {
+      navFeatures: 'Features',
+      navDownload: 'Download',
+      navInstall: 'Install',
+      navFaq: 'FAQ',
+      navContact: 'Contact',
+      navCta: 'Download',
+      heroTag: 'Now available for Android',
+      heroTitle: 'Chat your own <em>private way</em>',
+      heroLead: 'End-to-end encrypted messages, voice notes, photo sharing, app lock, and smart AI tools in one clean messenger.',
+      heroBtnDownload: 'Download APK',
+      heroBtnInstall: 'How to install?',
+      metaVersion: 'Version 4.0',
+      metaSize: 'Approx. 26 MB',
+      chatOnline: '● Online',
+      voiceTag: 'Voice note',
+      lockBtnOff: '🔒 See how encryption looks',
+      lockBtnOn: '🔓 Read messages again',
+      badgeEnc: 'End-to-End Encrypted',
+      badgeMedia: 'Voice & Photo Sharing',
+      badgeFast: 'Instant Alerts',
+      featEyebrow: 'Features',
+      featTitle: 'Built for everyday privacy',
+      featSub: 'Everything you need for private conversations in one lightweight app—gliding smoothly side by side.',
+      f1Title: 'Encrypted Messages',
+      f1Desc: 'Every chat uses unique end-to-end encryption keys so only you and your friend can read messages.',
+      f2Title: 'Voice Notes & Transcripts',
+      f2Desc: 'Send crisp voice messages anytime and convert incoming voice notes to readable text.',
+      f3Title: 'Photo Editor & Media Gallery',
+      f3Desc: 'Crop and polish photos before sending, and browse shared images cleanly in one gallery.',
+      f4Title: 'PIN & Biometric App Lock',
+      f4Desc: 'Protect your private conversations behind a 4-digit PIN and fingerprint or face unlock.',
+      f5Title: 'Reply from Notifications',
+      f5Desc: 'Answer incoming messages straight from your Android notification shade without opening the app.',
+      f6Title: 'Smart Translate & AI Replies',
+      f6Desc: 'Translate messages between Bangla & English instantly or get helpful quick-reply suggestions.',
+      f7Title: 'Built-in Auto Updates',
+      f7Desc: 'Get notified right inside Mew Chat whenever a new version drops and install it in one tap.',
+      f8Title: 'Fast Search & Custom Themes',
+      f8Desc: 'Search past conversations quickly and customize colors and Bangla/English language anytime.',
+      pauseSlide: '⏸ Pause Slide',
+      resumeSlide: '▶ Resume Slide',
+      platEyebrow: 'Platforms',
+      platTitle: 'Choose your platform',
+      platSub: 'Download Mew Chat for Android right now. Windows and iOS apps are actively in progress.',
+      platAvailable: 'Available Now',
+      platSoon: 'Coming Soon',
+      platAndroidDesc: 'Version 4.0 · ~26 MB · Built for Android 7.0+ devices with built-in automatic update support.',
+      platWinDesc: 'Windows 10 & 11 (64-bit) desktop client—sync encrypted chats, photos, and voice notes on PC.',
+      platIosDesc: 'Native app for iPhone & iPad (iOS 15+) featuring Face ID lock, instant push alerts, and E2EE sync.',
+      platSoonBtn: '⏳ In Development · Coming Soon',
+      instEyebrow: 'Installation',
+      instTitle: 'How to install in 3 steps',
+      instSub: 'Get Mew Chat running on your Android phone in under a minute.',
+      s1Title: 'Download the APK',
+      s1Desc: 'Tap the Android Download button above to download the official Mew Chat APK file.',
+      s2Title: 'Allow Installation',
+      s2Desc: 'Open the downloaded file and allow “Install unknown apps” for your browser when prompted.',
+      s3Title: 'Install & Sign Up',
+      s3Desc: 'Turn the browser permission back off if you like, open Mew Chat, and register with your phone number.',
+      roadEyebrow: 'Roadmap',
+      roadTitle: 'What is coming next',
+      roadSub: 'Continuously evolving based on your feedback.',
+      r1Title: 'Next Milestone',
+      r1Desc: 'Stronger performance optimizations, faster sync, and richer media sharing.',
+      r2Title: 'Up Next',
+      r2Desc: 'End-to-end encrypted HD voice and video calling.',
+      r3Title: 'Future Platforms',
+      r3Desc: 'Dedicated Windows desktop, iOS (iPhone) app, and web companion.',
+      faqEyebrow: 'Help & Details',
+      faqTitle: 'Frequently Asked Questions',
+      faqSub: 'Detailed answers about installation warnings, permissions, privacy, and multi-platform support.',
+      q1: '1. Why does Android show a warning during installation, and is it safe?',
+      a1: 'Whenever you install an APK outside the Google Play Store, Android automatically displays a standard security prompt like “File might be harmful” or “Install unknown apps”. Mew Chat is completely safe—every release is consistently signed, contains zero ad trackers, and you can toggle the browser permission off right after installing.',
+      q2: '2. Can I use Mew Chat on iPhone (iOS) or Windows PC?',
+      a2: 'Right now Mew Chat is live and ready for all Android 7.0+ phones. Dedicated Windows (10/11) desktop and iOS (iPhone & iPad) versions are currently on our roadmap so you will soon be able to chat seamlessly across devices.',
+      q3: '3. What permissions does the app request and why?',
+      a3: 'Mew Chat only requests permissions strictly needed for features you choose to use: Camera for taking photos, Microphone for recording voice notes, Notifications for instant message alerts and inline replies, and Install Packages only if you choose to install an in-app update. You remain in full control in Android Settings.',
+      q4: '4. Are my messages, photos, and voice notes truly private?',
+      a4: 'Yes! Messages are protected with End-to-End Encryption (E2EE)—keys live between you and your friend’s devices so servers or third parties cannot read your conversations. You can also enable 4-digit PIN lock, biometric unlock, and disappearing message timers.',
+      q5: '5. How do I get future updates once installed?',
+      a5: 'You will not need to hunt for links again. Mew Chat includes a built-in in-app updater—whenever a new version is published, the app notifies you on launch and downloads & installs the update in one tap.',
+      devEyebrow: 'Developer Contact',
+      devTitle: 'Questions, bugs, or feedback?',
+      devDesc: 'Reach out directly to developer <strong>Tanjim Hasan</strong> for support, bug reports, or feature ideas. Clicking the email opens Gmail directly.',
+      openMailApp: 'Open Mail App',
+      copyEmail: 'Copy Email',
+      copiedEmail: '✓ Copied!',
+      finalTitle: 'Start chatting privately today',
+      finalMeta: 'Version 4.0 · Approx. 26 MB · Android 7.0+',
+      devBy: 'Developed by',
+      msgs: ['Made it home safe?', 'Yes, just arrived 😊', 'Evening sky looks amazing ✨']
+    }
+  };
+
+  /* Duplicate feature cards once so CSS marquee loops seamlessly */
+  var track = document.getElementById('featureTrack');
+  var sliderWrap = document.getElementById('featureSlider');
+  var origCards = track.innerHTML;
+  track.innerHTML = origCards + origCards;
+
+  var locked = false;
+  var lockBtn = document.getElementById('t');
+  var msgTextEls = [].slice.call(document.querySelectorAll('.m-txt'));
+  var photoBubble = document.getElementById('photoMsg');
+  var voiceBubble = document.getElementById('voiceMsg');
+
+  function applyLang(lang){
+    currentLang = lang === 'en' ? 'en' : 'bn';
+    document.documentElement.lang = currentLang;
+    var t = dict[currentLang];
+
+    document.getElementById('btnBn').classList.toggle('active', currentLang === 'bn');
+    document.getElementById('btnEn').classList.toggle('active', currentLang === 'en');
+
+    document.querySelectorAll('[data-i18n]').forEach(function(el){
+      var key = el.getAttribute('data-i18n');
+      if(t[key] !== undefined){
+        if(key === 'devDesc'){ el.innerHTML = t[key]; }
+        else { el.textContent = t[key]; }
+      }
+    });
+
+    document.getElementById('heroTitle').innerHTML = t.heroTitle;
+
+    if(!locked){
+      msgTextEls.forEach(function(el){
+        var idx = Number(el.getAttribute('data-msg'));
+        if(t.msgs[idx] !== undefined) el.textContent = t.msgs[idx];
+      });
+    }
+    lockBtn.textContent = locked ? t.lockBtnOn : t.lockBtnOff;
+
+    var toggleBtn = document.getElementById('toggleSlideBtn');
+    toggleBtn.textContent = sliderWrap.classList.contains('paused') ? t.resumeSlide : t.pauseSlide;
+  }
+
+  /* Language picker modal on load */
+  var langModal = document.getElementById('langModal');
+  document.querySelectorAll('[data-pick-lang]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      applyLang(btn.getAttribute('data-pick-lang'));
+      langModal.classList.add('hidden');
+    });
+  });
+
+  document.getElementById('btnBn').addEventListener('click', function(){ applyLang('bn'); });
+  document.getElementById('btnEn').addEventListener('click', function(){ applyLang('en'); });
+
+  /* Encryption demo toggle */
+  function rndCipher(len){
+    var a = new Uint8Array(len || 12);
+    crypto.getRandomValues(a);
+    return btoa(String.fromCharCode.apply(null, a));
+  }
+  lockBtn.addEventListener('click', function(){
+    locked = !locked;
+    var t = dict[currentLang];
+    msgTextEls.forEach(function(el){
+      var idx = Number(el.getAttribute('data-msg'));
+      var bubble = el.closest('.m');
+      if(locked){
+        el.textContent = rndCipher(12);
+        bubble.classList.add('k');
+      } else {
+        el.textContent = t.msgs[idx];
+        bubble.classList.remove('k');
+      }
+    });
+    photoBubble.classList.toggle('k', locked);
+    voiceBubble.classList.toggle('k', locked);
+    lockBtn.textContent = locked ? t.lockBtnOn : t.lockBtnOff;
+  });
+
+  /* Interactive Voice Note playback inside Phone Preview */
+  var voicePlayBtn = document.getElementById('voicePlayBtn');
+  var voiceWaves = document.getElementById('voiceWaves');
+  var voiceDur = document.getElementById('voiceDur');
+  var voiceIcon = document.getElementById('voiceIcon');
+  var isPlayingVoice = false;
+  var voiceTimer = null;
+  var sec = 0;
+
+  function playGentleChime(){
+    try{
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      var ctx = new AC();
+      var notes = [523.25, 659.25, 783.99, 659.25];
+      notes.forEach(function(freq, i){
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.16);
+        gain.gain.exponentialRampToValueAtTime(0.045, ctx.currentTime + i * 0.16 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.16 + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.16);
+        osc.stop(ctx.currentTime + i * 0.16 + 0.26);
+      });
+    }catch(e){}
+  }
+
+  function stopVoice(){
+    isPlayingVoice = false;
+    clearInterval(voiceTimer);
+    voiceWaves.classList.remove('playing');
+    [].slice.call(voiceWaves.children).forEach(function(b){ b.classList.remove('active'); });
+    voiceDur.textContent = '0:14';
+    voiceIcon.innerHTML = '<polygon points="6,4 20,12 6,20"/>';
+  }
+
+  voicePlayBtn.addEventListener('click', function(){
+    if(isPlayingVoice){ stopVoice(); return; }
+    isPlayingVoice = true;
+    sec = 0;
+    voiceWaves.classList.add('playing');
+    voiceIcon.innerHTML = '<rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/>';
+    playGentleChime();
+    var bars = [].slice.call(voiceWaves.children);
+    voiceTimer = setInterval(function(){
+      sec++;
+      if(sec > 14){ stopVoice(); return; }
+      voiceDur.textContent = '0:' + (sec < 10 ? '0' + sec : sec);
+      var activeCount = Math.ceil((sec / 14) * bars.length);
+      bars.forEach(function(b, idx){ b.classList.toggle('active', idx < activeCount); });
+    }, 550);
+  });
+
+  /* 3D Mouse Parallax Tilt on Phone Mockup */
+  var stage = document.getElementById('phoneStage');
+  var wrap = document.getElementById('phoneWrap');
+  stage.addEventListener('mousemove', function(e){
+    var r = stage.getBoundingClientRect();
+    var x = ((e.clientX - r.left) / r.width - 0.5) * 20;
+    var y = ((e.clientY - r.top) / r.height - 0.5) * -16;
+    wrap.style.transform = 'rotateY(' + x.toFixed(1) + 'deg) rotateX(' + y.toFixed(1) + 'deg)';
+  });
+  stage.addEventListener('mouseleave', function(){
+    wrap.style.transform = 'rotateY(0deg) rotateX(0deg)';
+  });
+
+  /* Feature Slider Pause/Resume button */
+  var toggleSlideBtn = document.getElementById('toggleSlideBtn');
+  toggleSlideBtn.addEventListener('click', function(){
+    var paused = sliderWrap.classList.toggle('paused');
+    toggleSlideBtn.textContent = paused ? dict[currentLang].resumeSlide : dict[currentLang].pauseSlide;
+  });
+
+  /* Copy developer email helper */
+  var copyBtn = document.getElementById('copyEmailBtn');
+  copyBtn.addEventListener('click', function(){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText('tanjimhasan832@gmail.com').then(function(){
+        copyBtn.textContent = dict[currentLang].copiedEmail;
+        setTimeout(function(){ copyBtn.textContent = dict[currentLang].copyEmail; }, 2200);
+      });
+    }
+  });
+
+  /* Scroll reveal */
+  var els = document.querySelectorAll('.rv');
+  if('IntersectionObserver' in window){
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        if(e.isIntersecting){
+          e.target.classList.add('on');
+          io.unobserve(e.target);
+        }
+      });
+    }, {threshold: 0.1});
+    els.forEach(function(e, i){
+      e.style.transitionDelay = (i % 4) * 65 + 'ms';
+      io.observe(e);
+    });
+  } else {
+    els.forEach(function(e){ e.classList.add('on'); });
+  }
+})();
+</script>
+</body>
+</html>

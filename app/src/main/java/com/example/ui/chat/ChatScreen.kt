@@ -52,18 +52,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -107,6 +112,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.UiState
@@ -128,7 +134,8 @@ fun ChatScreen(
     onOpenContactInfo: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenGallery: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onStartCall: (partnerUid: String, partnerName: String, partnerAvatarBase64: String, callType: CallType) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,6 +175,8 @@ fun ChatScreen(
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    var pendingCallType by remember { mutableStateOf<CallType?>(null) }
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -212,6 +221,64 @@ fun ChatScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
+
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val reqType = pendingCallType
+        pendingCallType = null
+        if (reqType == null) return@rememberLauncherForActivityResult
+        val hasMic = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasCam = reqType != CallType.VIDEO ||
+            grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (hasMic && hasCam) {
+            val activeRoom = (roomState as? UiState.Success)?.data
+            val partnerUid = partnerMember?.userId?.takeIf { it.isNotBlank() }
+                ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+            if (partnerUid.isNotBlank()) {
+                val pName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
+                onStartCall(partnerUid, pName, partnerMember?.avatarBase64.orEmpty(), reqType)
+            }
+        } else {
+            viewModel.showToast(
+                if (reqType == CallType.VIDEO) "Microphone & camera permissions are needed for video calls"
+                else "Microphone permission is needed for voice calls"
+            )
+        }
+    }
+
+    fun launchCallWithPermissions(callType: CallType) {
+        val activeRoom = (roomState as? UiState.Success)?.data
+        if (activeRoom != null && viewModel.isChatBlocked(activeRoom)) {
+            viewModel.showToast("Unblock this chat before calling")
+            return
+        }
+        val partnerUid = partnerMember?.userId?.takeIf { it.isNotBlank() }
+            ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+        if (partnerUid.isBlank()) {
+            viewModel.showToast("Friend session is still loading…")
+            return
+        }
+        val requiredPerms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (callType == CallType.VIDEO) requiredPerms += Manifest.permission.CAMERA
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            requiredPerms += Manifest.permission.BLUETOOTH_CONNECT
+        }
+        val missing = requiredPerms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        val criticalMissing = Manifest.permission.RECORD_AUDIO in missing ||
+            (callType == CallType.VIDEO && Manifest.permission.CAMERA in missing)
+        if (criticalMissing) {
+            pendingCallType = callType
+            callPermissionLauncher.launch(missing.toTypedArray())
+        } else {
+            val pName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
+            onStartCall(partnerUid, pName, partnerMember?.avatarBase64.orEmpty(), callType)
+        }
+    }
 
     BackHandler {
         when {
@@ -411,14 +478,65 @@ fun ChatScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("chat_search_button")) {
-                            Icon(Icons.Default.Search, contentDescription = "Search chat")
+                        IconButton(
+                            onClick = { launchCallWithPermissions(CallType.AUDIO) },
+                            modifier = Modifier.testTag("chat_voice_call_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Call,
+                                contentDescription = "Voice Call",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                        IconButton(onClick = onOpenGallery, modifier = Modifier.testTag("chat_gallery_button")) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Shared photos")
+                        IconButton(
+                            onClick = { launchCallWithPermissions(CallType.VIDEO) },
+                            modifier = Modifier.testTag("chat_video_call_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Video Call",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                        IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("chat_settings_button")) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        Box {
+                            IconButton(
+                                onClick = { showHeaderMenu = true },
+                                modifier = Modifier.testTag("chat_more_menu_button")
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More chat options")
+                            }
+                            DropdownMenu(
+                                expanded = showHeaderMenu,
+                                onDismissRequest = { showHeaderMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(str("Search chat", "চ্যাট খুঁজুন")) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onOpenSearch()
+                                    },
+                                    modifier = Modifier.testTag("chat_search_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str("Shared photos", "শেয়ার করা ছবি")) },
+                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onOpenGallery()
+                                    },
+                                    modifier = Modifier.testTag("chat_gallery_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str("Settings", "সেটিংস")) },
+                                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        onOpenSettings()
+                                    },
+                                    modifier = Modifier.testTag("chat_settings_button")
+                                )
+                            }
                         }
                     }
                 }
