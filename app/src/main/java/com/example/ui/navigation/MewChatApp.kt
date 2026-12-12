@@ -117,7 +117,8 @@ const val ROUTE_SETTINGS = "settings"
 @Composable
 fun MewChatApp(
     isForeground: Boolean,
-    lockRequiredTrigger: Long
+    lockRequiredTrigger: Long,
+    onCallActiveStateChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -166,10 +167,18 @@ fun MewChatApp(
     }
     val settings = settingsState.value
 
-    var splashDone by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(650L)
-        splashDone = true
+    val pendingIncomingCallId by SharedIntentHandler.pendingIncomingCallId.collectAsStateWithLifecycle()
+    val pendingCallActionTop by SharedIntentHandler.pendingCallAction.collectAsStateWithLifecycle()
+    val wakingForCall = pendingIncomingCallId != null || pendingCallActionTop != null
+
+    var splashDone by remember { mutableStateOf(wakingForCall) }
+    LaunchedEffect(wakingForCall) {
+        if (wakingForCall) {
+            splashDone = true
+        } else if (!splashDone) {
+            delay(650L)
+            splashDone = true
+        }
     }
 
     val currentUser by remember { Firebase.auth.authStateFlow() }
@@ -415,7 +424,8 @@ fun MewChatApp(
                     context = appContext,
                     displayName = name,
                     phoneLabel = phone,
-                    rawPassword = pendingPassword.ifBlank { null }
+                    rawPassword = pendingPassword.ifBlank { null },
+                    preferCachedFast = wakingForCall
                 ).onSuccess { initializedAcc ->
                     userAccountHolder.value = initializedAcc
                     pendingDisplayName = ""
@@ -526,6 +536,18 @@ fun MewChatApp(
                             } else if (isForeground) {
                                 MewListenerService.syncState(appContext, true)
                             }
+                        }
+
+                        val activeCall by callVm.activeCall.collectAsStateWithLifecycle()
+                        LaunchedEffect(activeCall, pendingIncomingCallId, pendingCallActionTop) {
+                            val currentCall = activeCall
+                            if (currentCall != null && currentCall.id == pendingIncomingCallId) {
+                                SharedIntentHandler.consumeIncomingCall()
+                            }
+                            val hasLiveCall = (currentCall != null && !currentCall.isTerminal()) ||
+                                pendingIncomingCallId != null ||
+                                pendingCallActionTop != null
+                            onCallActiveStateChanged(hasLiveCall)
                         }
 
                         var activePinModal by remember { mutableStateOf<LockMode?>(null) }

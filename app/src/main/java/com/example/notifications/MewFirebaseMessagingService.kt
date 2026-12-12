@@ -17,6 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MewFirebaseMessagingService : FirebaseMessagingService() {
 
@@ -45,96 +47,102 @@ class MewFirebaseMessagingService : FirebaseMessagingService() {
         if (data.isEmpty()) return
 
         val appCtx = applicationContext
-        serviceScope.launch {
-            runCatching {
-                ensureFirebaseInitialized(appCtx)
-                val type = data["type"].orEmpty()
-                val roomId = data["roomId"].orEmpty()
-                val callId = data["callId"].orEmpty()
-                val callTypeRaw = data["callType"].orEmpty()
-                val senderName = data["senderName"].orEmpty().ifBlank { "Friend" }
+        // Block briefly while keeping the FCM wakelock active so killed-app call ringing starts reliably
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(8_500L) {
+                runCatching {
+                    ensureFirebaseInitialized(appCtx)
+                    val type = data["type"].orEmpty()
+                    val roomId = data["roomId"].orEmpty()
+                    val callId = data["callId"].orEmpty()
+                    val callTypeRaw = data["callType"].orEmpty()
+                    val senderName = data["senderName"].orEmpty().ifBlank { "Friend" }
 
-                val prefsRepo = LocalPreferencesRepository(appCtx)
-                val settings = prefsRepo.getSnapshot()
-                val currentUid = Firebase.auth.currentUser?.uid.orEmpty()
-                if (currentUid.isBlank()) return@launch
+                    val prefsRepo = LocalPreferencesRepository(appCtx)
+                    val settings = prefsRepo.getSnapshot()
+                    val currentUid = Firebase.auth.currentUser?.uid.orEmpty()
+                    if (currentUid.isBlank()) return@runCatching
 
-                when (type) {
-                    "call" -> {
-                        if (callId.isNotBlank()) {
-                            // Immediately tell the caller this phone is actually ringing
-                            CallRepository(appCtx).markCallRinging(callId)
-                        }
-                        if (!AppVisibilityTracker.isAppForeground && settings.notificationsEnabled) {
-                            val parsedCallType = CallType.fromRaw(callTypeRaw)
-                            NotificationHelper.showIncomingCallNotification(
-                                context = appCtx,
-                                callId = callId,
-                                roomId = roomId,
-                                callerName = senderName,
-                                callType = parsedCallType
-                            )
-                        }
-                    }
-
-                    "call_cancel" -> {
-                        if (callId.isNotBlank()) {
-                            NotificationHelper.cancelCallNotification(appCtx, callId)
-                        }
-                    }
-
-                    "message" -> {
-                        if (!settings.notificationsEnabled || roomId.isBlank()) return@launch
-                        if (AppVisibilityTracker.isRoomActiveInForeground(roomId)) return@launch
-
-                        val chatRepo = ChatRepository(appCtx)
-                        val room = chatRepo.fetchRoomOnce(roomId) ?: return@launch
-                        val partnerUid = room.memberUids.firstOrNull { it != currentUid } ?: return@launch
-                        val partner = chatRepo.fetchMemberOnce(roomId, partnerUid)
-                        val me = chatRepo.fetchMemberOnce(roomId, currentUid)
-                        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(appCtx, currentUid)
-                        val roomKey = if (myIdentity != null && partner != null && partner.e2eePublicKey.isNotBlank()) {
-                            E2eeCryptoManager.deriveRoomSecretKey(
-                                myUid = currentUid,
-                                myPrivateKey = myIdentity.privateKey,
-                                partnerPublicKeyB64 = partner.e2eePublicKey,
-                                roomId = roomId
-                            )
-                        } else null
-
-                        val rawMessages = chatRepo.fetchRecentMessagesOnce(roomId, currentUid)
-                        val unseen = rawMessages.filter { msg ->
-                            msg.senderId == partnerUid &&
-                                !msg.deleted &&
-                                currentUid !in msg.hiddenFor &&
-                                msg.clientTimeMs > settings.lastNotifiedClientMs
-                        }.map { msg ->
-                            val decText = E2eeCryptoManager.decryptText(msg.text, roomKey, roomId)
-                            val decMedia = when (msg.resolvedType()) {
-                                MessageType.IMAGE, MessageType.AUDIO ->
-                                    E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, roomId)
-                                MessageType.TEXT -> ""
+                    when (type) {
+                        "call" -> {
+                            // Start full-screen call notification + looping ringtone FIRST before any network call
+                            if (!AppVisibilityTracker.isAppForeground && settings.notificationsEnabled) {
+                                val parsedCallType = CallType.fromRaw(callTypeRaw)
+                                IncomingCallService.startRinging(
+                                    context = appCtx,
+                                    callId = callId,
+                                    roomId = roomId,
+                                    callerName = senderName,
+                                    callType = parsedCallType
+                                )
                             }
-                            msg.copy(text = decText, mediaPayload = decMedia)
+                            if (callId.isNotBlank()) {
+                                // Tell caller this phone is actively ringing
+                                withTimeoutOrNull(4_000L) {
+                                    CallRepository(appCtx).markCallRinging(callId)
+                                }
+                            }
                         }
 
-                        if (unseen.isNotEmpty()) {
-                            val maxTs = unseen.maxOf { it.clientTimeMs }
-                            NotificationHelper.showIncomingMessagesNotification(
-                                context = appCtx,
-                                roomId = roomId,
-                                myName = me?.displayName ?: "Me",
-                                partnerName = partner?.displayName?.ifBlank { senderName } ?: senderName,
-                                partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
-                                messages = unseen,
-                                discreet = settings.discreetNotifications
-                            )
-                            prefsRepo.updateLastNotifiedClientMs(maxTs)
+                        "call_cancel" -> {
+                            if (callId.isNotBlank()) {
+                                IncomingCallService.stop(appCtx, callId)
+                            }
+                        }
+
+                        "message" -> {
+                            if (!settings.notificationsEnabled || roomId.isBlank()) return@runCatching
+                            if (AppVisibilityTracker.isRoomActiveInForeground(roomId)) return@runCatching
+
+                            val chatRepo = ChatRepository(appCtx)
+                            val room = chatRepo.fetchRoomOnce(roomId) ?: return@runCatching
+                            val partnerUid = room.memberUids.firstOrNull { it != currentUid } ?: return@runCatching
+                            val partner = chatRepo.fetchMemberOnce(roomId, partnerUid)
+                            val me = chatRepo.fetchMemberOnce(roomId, currentUid)
+                            val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(appCtx, currentUid)
+                            val roomKey = if (myIdentity != null && partner != null && partner.e2eePublicKey.isNotBlank()) {
+                                E2eeCryptoManager.deriveRoomSecretKey(
+                                    myUid = currentUid,
+                                    myPrivateKey = myIdentity.privateKey,
+                                    partnerPublicKeyB64 = partner.e2eePublicKey,
+                                    roomId = roomId
+                                )
+                            } else null
+
+                            val rawMessages = chatRepo.fetchRecentMessagesOnce(roomId, currentUid)
+                            val unseen = rawMessages.filter { msg ->
+                                msg.senderId == partnerUid &&
+                                    !msg.deleted &&
+                                    currentUid !in msg.hiddenFor &&
+                                    msg.clientTimeMs > settings.lastNotifiedClientMs
+                            }.map { msg ->
+                                val decText = E2eeCryptoManager.decryptText(msg.text, roomKey, roomId)
+                                val decMedia = when (msg.resolvedType()) {
+                                    MessageType.IMAGE, MessageType.AUDIO ->
+                                        E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, roomId)
+                                    MessageType.TEXT -> ""
+                                }
+                                msg.copy(text = decText, mediaPayload = decMedia)
+                            }
+
+                            if (unseen.isNotEmpty()) {
+                                val maxTs = unseen.maxOf { it.clientTimeMs }
+                                NotificationHelper.showIncomingMessagesNotification(
+                                    context = appCtx,
+                                    roomId = roomId,
+                                    myName = me?.displayName ?: "Me",
+                                    partnerName = partner?.displayName?.ifBlank { senderName } ?: senderName,
+                                    partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
+                                    messages = unseen,
+                                    discreet = settings.discreetNotifications
+                                )
+                                prefsRepo.updateLastNotifiedClientMs(maxTs)
+                            }
                         }
                     }
+                }.onFailure {
+                    Log.w(TAG, "FCM handle error: ${it.message}")
                 }
-            }.onFailure {
-                Log.w(TAG, "FCM handle error: ${it.message}")
             }
         }
     }

@@ -18,7 +18,7 @@ class CallActionReceiver : BroadcastReceiver() {
         if (callId.isBlank()) return
 
         val appCtx = context.applicationContext
-        NotificationHelper.cancelCallNotification(appCtx, callId)
+        IncomingCallService.stop(appCtx, callId)
         if (action != NotificationHelper.CALL_ACTION_DECLINE) return
 
         val pendingResult = goAsync()

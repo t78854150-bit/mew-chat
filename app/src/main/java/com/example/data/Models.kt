@@ -205,6 +205,9 @@ object SharedIntentHandler {
     private val _pendingCallAction = MutableStateFlow<Pair<String, String>?>(null)
     val pendingCallAction: StateFlow<Pair<String, String>?> = _pendingCallAction.asStateFlow()
 
+    private val _pendingIncomingCallId = MutableStateFlow<String?>(null)
+    val pendingIncomingCallId: StateFlow<String?> = _pendingIncomingCallId.asStateFlow()
+
     fun emitShare(text: String) {
         val trimmed = text.trim()
         if (trimmed.isNotBlank()) {
@@ -237,6 +240,17 @@ object SharedIntentHandler {
 
     fun consumeCallAction() {
         _pendingCallAction.value = null
+    }
+
+    fun emitIncomingCall(callId: String?) {
+        val cleanId = callId?.trim().orEmpty()
+        if (cleanId.isNotBlank()) {
+            _pendingIncomingCallId.value = cleanId
+        }
+    }
+
+    fun consumeIncomingCall() {
+        _pendingIncomingCallId.value = null
     }
 }
 

@@ -180,7 +180,8 @@ class ChatRepository(
         context: Context,
         displayName: String,
         phoneLabel: String,
-        rawPassword: String?
+        rawPassword: String?,
+        preferCachedFast: Boolean = false
     ): Result<UserAccount> {
         var path = "users"
         return try {
@@ -190,7 +191,7 @@ class ChatRepository(
             val localCachedAcc = runCatching { localPrefs.getCachedUserAccount(uid) }.getOrNull()
             var identity = E2eeCryptoManager.getOrLoadLocalIdentity(context, uid)
 
-            if (!isOnline && localCachedAcc != null && identity != null) {
+            if ((!isOnline || preferCachedFast) && localCachedAcc != null && identity != null) {
                 return Result.success(localCachedAcc)
             }
 

@@ -2,7 +2,9 @@ package com.example
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -156,7 +158,10 @@ class MainActivity : FragmentActivity() {
 
             MewChatApp(
                 isForeground = isForeground,
-                lockRequiredTrigger = lockTrigger
+                lockRequiredTrigger = lockTrigger,
+                onCallActiveStateChanged = { hasCall ->
+                    updateCallWakeFlags(hasCall)
+                }
             )
         }
     }
@@ -168,17 +173,45 @@ class MainActivity : FragmentActivity() {
         runCatching { NotificationHelper.cancelChatNotification(this) }
     }
 
+    private fun updateCallWakeFlags(active: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(active)
+            setTurnScreenOn(active)
+        } else {
+            @Suppress("DEPRECATION")
+            if (active) {
+                window.addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            } else {
+                window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            }
+        }
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     private fun handleSendIntent(intent: Intent?) {
         val notifCallId = intent?.getStringExtra(NotificationHelper.EXTRA_CALL_ID)
         val notifCallAction = intent?.getStringExtra(NotificationHelper.EXTRA_CALL_ACTION)
         if (!notifCallId.isNullOrBlank()) {
-            runCatching { NotificationHelper.cancelCallNotification(this, notifCallId) }
+            updateCallWakeFlags(true)
             if (!notifCallAction.isNullOrBlank()) {
+                runCatching { com.example.notifications.IncomingCallService.stop(this, notifCallId) }
                 com.example.data.SharedIntentHandler.emitCallAction(notifCallId, notifCallAction)
+            } else {
+                com.example.data.SharedIntentHandler.emitIncomingCall(notifCallId)
             }
         }
         val notifRoomId = intent?.getStringExtra(NotificationHelper.EXTRA_ROOM_ID)
-        if (!notifRoomId.isNullOrBlank()) {
+        if (!notifRoomId.isNullOrBlank() && notifCallId.isNullOrBlank()) {
             com.example.data.SharedIntentHandler.emitOpenRoom(notifRoomId)
         }
         if (intent?.action == Intent.ACTION_SEND &&

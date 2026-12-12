@@ -44,6 +44,7 @@ object NotificationHelper {
     const val CHANNEL_URGENT = "mew_urgent"
     const val CHANNEL_LISTENER = "mew_background_listener"
     const val CHANNEL_CALLS = "mew_incoming_calls"
+    const val CHANNEL_CALLS_LIVE = "mew_incoming_calls_live"
     const val CHAT_NOTIFICATION_ID = 7001
     const val LISTENER_NOTIFICATION_ID = 7002
     const val CALL_NOTIFICATION_ID = 7003
@@ -131,10 +132,22 @@ object NotificationHelper {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
 
+        val callsLiveChannel = NotificationChannel(
+            CHANNEL_CALLS_LIVE,
+            context.getString(R.string.channel_calls_live_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_calls_live_desc)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+
         nm.createNotificationChannel(normalChannel)
         nm.createNotificationChannel(urgentChannel)
         nm.createNotificationChannel(listenerChannel)
         nm.createNotificationChannel(callsChannel)
+        nm.createNotificationChannel(callsLiveChannel)
     }
 
     fun buildListenerNotification(context: Context): Notification {
@@ -324,31 +337,27 @@ object NotificationHelper {
         }
     }
 
-    private fun callNotificationId(callId: String): Int =
+    fun callNotificationId(callId: String): Int =
         if (callId.isBlank()) CALL_NOTIFICATION_ID else 9000 + abs(callId.hashCode() % 1000)
 
-    fun showIncomingCallNotification(
+    fun buildIncomingCallNotification(
         context: Context,
         callId: String,
         roomId: String,
         callerName: String,
-        callType: CallType
-    ) {
-        if (callId.isBlank()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
-
+        callType: CallType,
+        useSilentLiveChannel: Boolean = false
+    ): Notification {
         ensureChannels(context)
         val notifId = callNotificationId(callId)
+        val safeCallerName = callerName.ifBlank { "Mew Friend" }
         val typeLabel = if (callType == CallType.VIDEO) "Incoming video call" else "Incoming voice call"
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_USER_ACTION or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_ROOM_ID, roomId)
             putExtra(EXTRA_CALL_ID, callId)
         }
@@ -360,7 +369,9 @@ object NotificationHelper {
         )
 
         val acceptIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_ROOM_ID, roomId)
             putExtra(EXTRA_CALL_ID, callId)
             putExtra(EXTRA_CALL_ACTION, CALL_ACTION_ACCEPT)
@@ -383,29 +394,66 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
+        val callerPerson = Person.Builder()
+            .setName(safeCallerName)
+            .setImportant(true)
+            .build()
+
+        val channelId = if (useSilentLiveChannel) CHANNEL_CALLS_LIVE else CHANNEL_CALLS
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_mew_notif)
-            .setContentTitle(callerName.ifBlank { "Mew Friend" })
+            .setContentTitle(safeCallerName)
             .setContentText(typeLabel)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(45_000L)
+            .setColorized(true)
+            .setTimeoutAfter(48_000L)
             .setContentIntent(openPendingIntent)
-            .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                context.getString(R.string.call_decline),
-                declinePendingIntent
-            )
-            .addAction(
-                android.R.drawable.ic_menu_call,
-                context.getString(R.string.call_accept),
-                acceptPendingIntent
+            .setFullScreenIntent(openPendingIntent, true)
+            .addPerson(callerPerson)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    declinePendingIntent,
+                    acceptPendingIntent
+                )
             )
 
-        NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        val notification = builder.build()
+        if (!useSilentLiveChannel) {
+            notification.flags = notification.flags or Notification.FLAG_INSISTENT
+        }
+        return notification
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        callId: String,
+        roomId: String,
+        callerName: String,
+        callType: CallType
+    ) {
+        if (callId.isBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val notifId = callNotificationId(callId)
+        val notification = buildIncomingCallNotification(
+            context = context,
+            callId = callId,
+            roomId = roomId,
+            callerName = callerName,
+            callType = callType,
+            useSilentLiveChannel = false
+        )
+        NotificationManagerCompat.from(context).notify(notifId, notification)
     }
 
     fun cancelCallNotification(context: Context, callId: String? = null) {

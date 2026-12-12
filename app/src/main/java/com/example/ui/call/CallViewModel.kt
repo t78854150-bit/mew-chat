@@ -20,6 +20,8 @@ import com.example.data.CallStatus
 import com.example.data.CallType
 import com.example.data.ChatRepository
 import com.example.data.UserAccount
+import com.example.notifications.AppVisibilityTracker
+import com.example.notifications.IncomingCallService
 import com.example.notifications.NotificationHelper
 import com.example.notifications.PushTriggerClient
 import kotlinx.coroutines.Job
@@ -150,16 +152,27 @@ class CallViewModel(
                     }
                     if (pendingAutoAcceptCallId == call.id) {
                         pendingAutoAcceptCallId = null
-                        NotificationHelper.cancelCallNotification(appContext, call.id)
+                        IncomingCallService.stop(appContext, call.id)
                         acceptIncomingCall()
+                    } else if (AppVisibilityTracker.isAppForeground) {
+                        if (!IncomingCallService.isRingingCall(call.id)) {
+                            startIncomingRingtone()
+                        }
                     } else {
-                        startIncomingRingtone()
+                        stopIncomingRingtone()
+                        IncomingCallService.startRinging(
+                            context = appContext,
+                            callId = call.id,
+                            roomId = call.roomId,
+                            callerName = call.callerName,
+                            callType = call.resolvedType()
+                        )
                     }
                 }
             }
 
             CallStatus.ACCEPTED -> {
-                NotificationHelper.cancelCallNotification(appContext, call.id)
+                IncomingCallService.stop(appContext, call.id)
                 stopIncomingRingtone()
                 stopOutgoingRingback()
                 ringTimeoutJob?.cancel()
@@ -168,7 +181,7 @@ class CallViewModel(
             }
 
             CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED -> {
-                NotificationHelper.cancelCallNotification(appContext, call.id)
+                IncomingCallService.stop(appContext, call.id)
                 stopAllTones()
                 ringTimeoutJob?.cancel()
                 durationTimerJob?.cancel()
@@ -256,7 +269,7 @@ class CallViewModel(
 
     fun acceptCallById(callId: String) {
         if (callId.isBlank()) return
-        NotificationHelper.cancelCallNotification(appContext, callId)
+        IncomingCallService.stop(appContext, callId)
         val current = _activeCall.value
         if (current != null && current.id == callId) {
             if (current.calleeId == currentUserId && current.resolvedStatus() == CallStatus.RINGING) {
@@ -270,7 +283,7 @@ class CallViewModel(
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
         if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
-        NotificationHelper.cancelCallNotification(appContext, call.id)
+        IncomingCallService.stop(appContext, call.id)
         stopIncomingRingtone()
         viewModelScope.launch {
             callRepo.acceptCall(call.id).onFailure { err ->
@@ -282,7 +295,7 @@ class CallViewModel(
     fun declineIncomingCall() {
         val call = _activeCall.value ?: return
         if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
-        NotificationHelper.cancelCallNotification(appContext, call.id)
+        IncomingCallService.stop(appContext, call.id)
         stopAllTones()
         dismissedCallIds.add(call.id)
         viewModelScope.launch {
@@ -292,7 +305,7 @@ class CallViewModel(
 
     fun endOrCancelCall() {
         val call = _activeCall.value ?: return
-        NotificationHelper.cancelCallNotification(appContext, call.id)
+        IncomingCallService.stop(appContext, call.id)
         stopAllTones()
         ringTimeoutJob?.cancel()
         durationTimerJob?.cancel()

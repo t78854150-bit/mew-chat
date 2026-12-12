@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Fingerprint
@@ -145,6 +148,16 @@ fun SettingsScreen(
     }
     var askedNotifOnce by remember { mutableStateOf(false) }
 
+    val notifManager = remember(context) {
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+    var fullScreenCallAllowed by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                notifManager.canUseFullScreenIntent()
+        )
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -154,6 +167,8 @@ fun SettingsScreen(
                             context,
                             Manifest.permission.POST_NOTIFICATIONS
                         ) == PackageManager.PERMISSION_GRANTED)
+                fullScreenCallAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                    notifManager.canUseFullScreenIntent()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -489,6 +504,37 @@ fun SettingsScreen(
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        NavRow(
+                            icon = Icons.Default.Call,
+                            title = str("Full-Screen Incoming Calls", "ফুল-স্ক্রিন ইনকামিং কল"),
+                            infoDescription = if (fullScreenCallAllowed) {
+                                str(
+                                    "Current status: Allowed. Incoming calls will pop up over your lock screen and play your ringtone like WhatsApp.",
+                                    "বর্তমান অবস্থা: চালু আছে। লক স্ক্রিনেও হোয়াটসঅ্যাপের মতো কল ভেসে উঠবে ও রিংটোন বাজবে।"
+                                )
+                            } else {
+                                str(
+                                    "Current status: Not allowed yet. Tap here to enable Full-Screen Notifications so calls wake your lock screen immediately.",
+                                    "বর্তমান অবস্থা: অনুমতি দেওয়া নেই। লক স্ক্রিনে সাথে সাথে কল ভেসে উঠতে এখানে ট্যাপ করে Full-Screen Notifications চালু করুন।"
+                                )
+                            },
+                            tag = "settings_fullscreen_calls_row",
+                            onShowInfo = { activeInfoPopup = it },
+                            onClick = {
+                                val fsiIntent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                val fallbackIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(fsiIntent) }
+                                    .onFailure { runCatching { context.startActivity(fallbackIntent) } }
+                            }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    }
 
                     NavRow(
                         icon = Icons.Default.BatteryChargingFull,
