@@ -1,7 +1,6 @@
 package com.example
 
 import android.app.Application
-import com.example.firebase.configureAppCheck
 import com.example.firebase.ensureFirebaseInitialized
 
 class MewChatApplication : Application() {
@@ -9,7 +8,7 @@ class MewChatApplication : Application() {
         super.onCreate()
         runCatching {
             ensureFirebaseInitialized(this)
-            configureAppCheck(this, null)
         }
     }
 }
+

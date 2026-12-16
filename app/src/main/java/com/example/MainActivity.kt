@@ -32,7 +32,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.firebase.configureAppCheck
 import com.example.notifications.NotificationHelper
 import com.example.ui.navigation.MewChatApp
 import com.example.ui.theme.AppThemeStyle
@@ -73,7 +72,6 @@ class MainActivity : FragmentActivity() {
 
         super.onCreate(savedInstanceState)
         handleSendIntent(intent)
-        runCatching { configureAppCheck(this, intent) }
         runCatching { enableEdgeToEdge() }
         runCatching { NotificationHelper.ensureChannels(this) }
 
