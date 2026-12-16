@@ -16,13 +16,72 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+enum class RoomType {
+    DM, GROUP;
+
+    companion object {
+        fun fromRaw(raw: String?): RoomType =
+            entries.firstOrNull { it.name == raw } ?: DM
+    }
+}
+
+enum class MemberRole {
+    ADMIN, MEMBER;
+
+    companion object {
+        fun fromRaw(raw: String?): MemberRole =
+            entries.firstOrNull { it.name == raw } ?: MEMBER
+    }
+}
+
 enum class MessageType {
-    TEXT, IMAGE, AUDIO;
+    TEXT, IMAGE, AUDIO, POLL, SYSTEM;
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
             entries.firstOrNull { it.name == raw } ?: TEXT
     }
+}
+
+data class PollData(
+    val question: String,
+    val options: List<String>,
+    val allowMultiple: Boolean = false
+)
+
+fun serializePollPayload(
+    question: String,
+    options: List<String>,
+    allowMultiple: Boolean
+): String {
+    val cleanOptions = options.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(8)
+    val obj = org.json.JSONObject().apply {
+        put("q", question.trim().take(240))
+        put("options", org.json.JSONArray(cleanOptions))
+        put("multi", allowMultiple)
+    }
+    return obj.toString()
+}
+
+fun parsePollPayload(raw: String): PollData? {
+    if (raw.isBlank()) return null
+    return runCatching {
+        val obj = org.json.JSONObject(raw)
+        val q = obj.optString("q").trim()
+        val arr = obj.optJSONArray("options") ?: return@runCatching null
+        val opts = buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
+        if (q.isBlank() || opts.size < 2) return@runCatching null
+        PollData(
+            question = q,
+            options = opts,
+            allowMultiple = obj.optBoolean("multi", false)
+        )
+    }.getOrNull()
 }
 
 @Keep
@@ -60,7 +119,17 @@ data class PhoneDirectoryEntry(
 data class ChatRoom(
     @DocumentId val id: String = "",
     val creatorId: String = "",
+    val roomType: String = RoomType.DM.name,
+    val groupName: String = "",
+    val groupDescription: String = "",
+    val groupAvatarBase64: String = "",
     val memberUids: List<String> = emptyList(),
+    val adminUids: List<String> = emptyList(),
+    val onlyAdminsCanMessage: Boolean = false,
+    val onlyAdminsCanEditInfo: Boolean = true,
+    val onlyAdminsCanAddMembers: Boolean = true,
+    val inviteCode: String = "",
+    val inviteEnabled: Boolean = false,
     val pinnedMessageId: String = "",
     val blockedBy: List<String> = emptyList(),
     val lastMessageCipher: String = "",
@@ -70,7 +139,13 @@ data class ChatRoom(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
     @get:Exclude val isPendingSync: Boolean = false
-)
+) {
+    fun isGroupRoom(): Boolean = roomType == RoomType.GROUP.name
+    fun isAdmin(uid: String): Boolean = uid.isNotBlank() && (uid in adminUids || creatorId == uid)
+    fun canSend(uid: String): Boolean = uid in memberUids && (!isGroupRoom() || isAdmin(uid) || !onlyAdminsCanMessage)
+    fun canEditInfo(uid: String): Boolean = uid in memberUids && (!isGroupRoom() || isAdmin(uid) || !onlyAdminsCanEditInfo)
+    fun canAddMembers(uid: String): Boolean = uid in memberUids && (!isGroupRoom() || isAdmin(uid) || !onlyAdminsCanAddMembers)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -81,12 +156,33 @@ data class RoomMember(
     val phoneLabel: String = "",
     val avatarBase64: String = "",
     val e2eePublicKey: String = "",
+    val role: String = MemberRole.MEMBER.name,
+    val encryptedGroupKey: String = "",
     val online: Boolean = false,
     val typing: Boolean = false,
     val lastSeenMs: Long = 0L,
     val deliveredMs: Long = 0L,
     val readMs: Long = 0L,
     val sendReadReceipts: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isAdminRole(): Boolean = role == MemberRole.ADMIN.name
+}
+
+@Keep
+@IgnoreExtraProperties
+data class GroupInvite(
+    @DocumentId val id: String = "",
+    val inviteCode: String = "",
+    val roomId: String = "",
+    val creatorId: String = "",
+    val groupName: String = "",
+    val groupDescription: String = "",
+    val groupAvatarBase64: String = "",
+    val memberCount: Int = 1,
+    val inviteWrappedKey: String = "",
+    val enabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -119,6 +215,8 @@ data class ChatMessage(
     val mediaDurationMs: Long = 0L,
     val replyToId: String = "",
     val reactions: Map<String, String> = emptyMap(),
+    val pollVotes: Map<String, String> = emptyMap(),
+    val pollClosed: Boolean = false,
     val starredBy: List<String> = emptyList(),
     val hiddenFor: List<String> = emptyList(),
     val deleted: Boolean = false,
@@ -134,15 +232,32 @@ data class ChatMessage(
         resolvedType() == MessageType.IMAGE && mediaDurationMs == VIEW_ONCE_MEDIA_MARKER
 
     fun disappearingExpireAtMs(): Long? =
-        if (resolvedType() != MessageType.AUDIO && mediaDurationMs > DISAPPEARING_EPOCH_THRESHOLD_MS) {
+        if (resolvedType() != MessageType.AUDIO &&
+            resolvedType() != MessageType.SYSTEM &&
+            mediaDurationMs > DISAPPEARING_EPOCH_THRESHOLD_MS
+        ) {
             mediaDurationMs
         } else null
 
     fun isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean =
         disappearingExpireAtMs()?.let { nowMs >= it } == true
 
+    fun parsePoll(): PollData? =
+        if (resolvedType() == MessageType.POLL) parsePollPayload(text) else null
+
+    fun votesForOption(index: Int): List<String> =
+        pollVotes.entries.mapNotNull { (uid, raw) ->
+            val selected = raw.split(",").mapNotNull { it.trim().toIntOrNull() }
+            if (index in selected) uid else null
+        }
+
+    fun mySelectedOptions(myUid: String): Set<Int> =
+        pollVotes[myUid]?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.toSet() ?: emptySet()
+
     fun previewText(): String = when {
         deleted -> "Deleted message"
+        resolvedType() == MessageType.SYSTEM -> text
+        resolvedType() == MessageType.POLL -> "📊 ${parsePoll()?.question ?: "Poll"}"
         isViewOncePhoto() -> "View-once photo"
         resolvedType() == MessageType.IMAGE -> if (text.isNotBlank()) "📷 $text" else "Photo"
         resolvedType() == MessageType.AUDIO -> "Voice message"
@@ -156,6 +271,15 @@ enum class CallType {
     companion object {
         fun fromRaw(raw: String?): CallType =
             entries.firstOrNull { it.name == raw } ?: AUDIO
+    }
+}
+
+enum class CallScope {
+    DM, GROUP;
+
+    companion object {
+        fun fromRaw(raw: String?): CallScope =
+            entries.firstOrNull { it.name == raw } ?: DM
     }
 }
 
@@ -175,7 +299,10 @@ data class CallSession(
     val roomId: String = "",
     val callerId: String = "",
     val calleeId: String = "",
+    val callScope: String = CallScope.DM.name,
+    val groupName: String = "",
     val memberUids: List<String> = emptyList(),
+    val activeParticipantUids: List<String> = emptyList(),
     val callerName: String = "",
     val callerAvatarBase64: String = "",
     val calleeName: String = "",
@@ -191,7 +318,9 @@ data class CallSession(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedType(): CallType = CallType.fromRaw(callType)
+    fun resolvedScope(): CallScope = CallScope.fromRaw(callScope)
     fun resolvedStatus(): CallStatus = CallStatus.fromRaw(status)
+    fun isGroupCall(): Boolean = resolvedScope() == CallScope.GROUP
     fun isTerminal(): Boolean = resolvedStatus() in setOf(CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED)
 }
 
@@ -291,4 +420,16 @@ fun authEmailToE164(email: String?): String {
 fun directRoomIdFor(uidA: String, uidB: String): String {
     val sorted = listOf(uidA.trim(), uidB.trim()).sorted()
     return "dm_${sorted[0]}_${sorted[1]}"
+}
+
+fun newGroupRoomId(): String =
+    "grp_" + java.util.UUID.randomUUID().toString().replace("-", "").take(18)
+
+fun generateInviteCode(): String {
+    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    val suffix = buildString(12) {
+        val rnd = java.security.SecureRandom()
+        repeat(12) { append(chars[rnd.nextInt(chars.length)]) }
+    }
+    return "MEW-$suffix"
 }

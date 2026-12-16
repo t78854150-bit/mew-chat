@@ -55,12 +55,17 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -113,12 +118,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.CallSession
 import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.media.LinkUtils
+import com.example.ui.group.CreatePollDialog
 import com.example.ui.media.ImageReviewEditorDialog
 import com.example.ui.media.InAppBrowserDialog
 import com.example.ui.theme.MewOnlineGreen
@@ -134,16 +141,23 @@ fun ChatScreen(
     onHighlightConsumed: () -> Unit,
     onBack: () -> Unit,
     onOpenContactInfo: () -> Unit,
+    onOpenGroupInfo: () -> Unit = onOpenContactInfo,
     onOpenSearch: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit,
-    onStartCall: (partnerUid: String, partnerName: String, partnerAvatarBase64: String, callType: CallType) -> Unit
+    ongoingRoomCall: CallSession? = null,
+    onJoinCall: (CallSession) -> Unit = {},
+    onStartCall: (partnerUid: String, partnerName: String, partnerAvatarBase64: String, callType: CallType) -> Unit,
+    onStartGroupCall: (groupName: String, groupAvatarBase64: String, memberUids: List<String>, callType: CallType) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isOnline by NetworkMonitor.observeIsOnline(context).collectAsStateWithLifecycle()
 
     val roomState by viewModel.roomState.collectAsStateWithLifecycle()
+    val membersList by viewModel.membersList.collectAsStateWithLifecycle()
+    val membersMap by viewModel.membersMap.collectAsStateWithLifecycle()
+    val isMuted by viewModel.isMuted.collectAsStateWithLifecycle()
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
     val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
@@ -179,6 +193,7 @@ fun ChatScreen(
     var pendingEditorUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
+    var showCreatePollDialog by remember { mutableStateOf(false) }
     var pendingCallType by remember { mutableStateOf<CallType?>(null) }
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
@@ -238,11 +253,22 @@ fun ChatScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (hasMic && hasCam) {
             val activeRoom = (roomState as? UiState.Success)?.data
-            val partnerUid = partnerMember?.userId?.takeIf { it.isNotBlank() }
-                ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
-            if (partnerUid.isNotBlank()) {
-                val pName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
-                onStartCall(partnerUid, pName, partnerMember?.avatarBase64.orEmpty(), reqType)
+            if (activeRoom?.isGroupRoom() == true) {
+                if (activeRoom.memberUids.size >= 2) {
+                    onStartGroupCall(
+                        activeRoom.groupName.ifBlank { "Group Call" },
+                        activeRoom.groupAvatarBase64,
+                        activeRoom.memberUids,
+                        reqType
+                    )
+                }
+            } else {
+                val partnerUid = partnerMember?.userId?.takeIf { it.isNotBlank() }
+                    ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+                if (partnerUid.isNotBlank()) {
+                    val pName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
+                    onStartCall(partnerUid, pName, partnerMember?.avatarBase64.orEmpty(), reqType)
+                }
             }
         } else {
             viewModel.showToast(
@@ -258,9 +284,16 @@ fun ChatScreen(
             viewModel.showToast("Unblock this chat before calling")
             return
         }
-        val partnerUid = partnerMember?.userId?.takeIf { it.isNotBlank() }
-            ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
-        if (partnerUid.isBlank()) {
+        val isGrp = activeRoom?.isGroupRoom() == true
+        val partnerUid = if (!isGrp) {
+            partnerMember?.userId?.takeIf { it.isNotBlank() }
+                ?: activeRoom?.memberUids?.firstOrNull { it != viewModel.currentUserId }.orEmpty()
+        } else ""
+        if (isGrp && (activeRoom?.memberUids?.size ?: 0) < 2) {
+            viewModel.showToast("Add at least 1 other member to start a group call")
+            return
+        }
+        if (!isGrp && partnerUid.isBlank()) {
             viewModel.showToast("Friend session is still loading…")
             return
         }
@@ -277,6 +310,13 @@ fun ChatScreen(
         if (criticalMissing) {
             pendingCallType = callType
             callPermissionLauncher.launch(missing.toTypedArray())
+        } else if (isGrp && activeRoom != null) {
+            onStartGroupCall(
+                activeRoom.groupName.ifBlank { "Group Call" },
+                activeRoom.groupAvatarBase64,
+                activeRoom.memberUids,
+                callType
+            )
         } else {
             val pName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
             onStartCall(partnerUid, pName, partnerMember?.avatarBase64.orEmpty(), callType)
@@ -364,9 +404,16 @@ fun ChatScreen(
         }
     }
 
+    val typingMembers = remember(membersList, viewModel.currentUserId) {
+        membersList.filter { it.userId != viewModel.currentUserId && it.typing }
+    }
+    val onlineCount = remember(membersList, viewModel.currentUserId) {
+        membersList.count { it.userId != viewModel.currentUserId && it.online }
+    }
+
     LaunchedEffect(visibleMessages.size, highlightMessageId) {
         if (visibleMessages.isNotEmpty() && highlightMessageId == null) {
-            val targetIdx = if (partnerMember?.typing == true) visibleMessages.size else visibleMessages.lastIndex
+            val targetIdx = if (typingMembers.isNotEmpty()) visibleMessages.size else visibleMessages.lastIndex
             if (!initialScrollDone) {
                 listState.scrollToItem(targetIdx)
                 initialScrollDone = true
@@ -379,8 +426,8 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(partnerMember?.typing) {
-        if (partnerMember?.typing == true && visibleMessages.isNotEmpty() && !listState.canScrollForward) {
+    LaunchedEffect(typingMembers.size) {
+        if (typingMembers.isNotEmpty() && visibleMessages.isNotEmpty() && !listState.canScrollForward) {
             listState.animateScrollToItem(visibleMessages.size)
         }
     }
@@ -399,16 +446,32 @@ fun ChatScreen(
         }
     }
 
+    val isGroup = room?.isGroupRoom() == true
+    val canSend = room?.canSend(viewModel.currentUserId) ?: true
     val myName = myMember?.displayName?.ifBlank { "Me" } ?: "Me"
     val myAvatarBase64 = remember(myMember, viewModel) {
         myMember?.avatarBase64?.ifBlank { null } ?: viewModel.fallbackOwnAvatar()
     }
     val partnerName = partnerMember?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
-    val subtitle = when {
-        partnerMember == null -> str("End-to-end encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড")
-        partnerMember?.typing == true -> str("typing…", "টাইপ করছে…")
-        partnerMember?.online == true -> str("Online", "অনলাইন")
-        else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L, nowMs)
+    val headerTitle = if (isGroup) room?.groupName?.ifBlank { "Mew Group" } ?: "Mew Group" else partnerName
+    val headerAvatar = if (isGroup) room?.groupAvatarBase64.orEmpty() else partnerMember?.avatarBase64.orEmpty()
+    val subtitle = if (isGroup) {
+        val total = room?.memberUids?.size?.coerceAtLeast(membersList.size) ?: membersList.size
+        when {
+            typingMembers.isNotEmpty() -> {
+                val names = typingMembers.joinToString(", ") { it.displayName.substringBefore(' ').ifBlank { "Member" } }
+                str("$names typing…", "$names টাইপ করছে…")
+            }
+            onlineCount > 0 -> str("$total members • $onlineCount online", "$total সদস্য • $onlineCount অনলাইন")
+            else -> str("$total members", "$total সদস্য")
+        }
+    } else {
+        when {
+            partnerMember == null -> str("End-to-end encrypted", "এন্ড-টু-এন্ড এনক্রিপ্টেড")
+            partnerMember?.typing == true -> str("typing…", "টাইপ করছে…")
+            partnerMember?.online == true -> str("Online", "অনলাইন")
+            else -> formatLastSeen(partnerMember?.lastSeenMs ?: 0L, nowMs)
+        }
     }
 
     Box(
@@ -441,17 +504,34 @@ fun ChatScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenContactInfo)
+                                .clickable(onClick = { if (isGroup) onOpenGroupInfo() else onOpenContactInfo() })
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag("chat_header_contact_button"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            MemberAvatar(
-                                name = partnerName,
-                                avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
-                                sizeDp = 40,
-                                onlineDot = partnerMember?.online == true
-                            )
+                            if (isGroup && headerAvatar.isBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Groups,
+                                        contentDescription = headerTitle,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                MemberAvatar(
+                                    name = headerTitle,
+                                    avatarBase64 = headerAvatar,
+                                    sizeDp = 40,
+                                    onlineDot = if (isGroup) onlineCount > 0 else partnerMember?.online == true
+                                )
+                            }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
@@ -459,10 +539,11 @@ fun ChatScreen(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Text(
-                                        text = partnerName,
+                                        text = headerTitle,
                                         style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Icon(
                                         imageVector = Icons.Default.Lock,
@@ -470,11 +551,19 @@ fun ChatScreen(
                                         tint = MewOnlineGreen,
                                         modifier = Modifier.size(13.dp)
                                     )
+                                    if (isMuted) {
+                                        Icon(
+                                            imageVector = Icons.Default.NotificationsOff,
+                                            contentDescription = "Muted",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (partnerMember?.online == true || partnerMember?.typing == true) {
+                                    color = if (typingMembers.isNotEmpty() || (!isGroup && partnerMember?.online == true) || (isGroup && onlineCount > 0)) {
                                         MewOnlineGreen
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -515,6 +604,55 @@ fun ChatScreen(
                                 expanded = showHeaderMenu,
                                 onDismissRequest = { showHeaderMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isGroup) str("Group Info", "গ্রুপের তথ্য")
+                                            else str("Contact Info", "পরিচিতির তথ্য")
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isGroup) Icons.Default.Groups else Icons.Default.Info,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        if (isGroup) onOpenGroupInfo() else onOpenContactInfo()
+                                    },
+                                    modifier = Modifier.testTag("chat_info_menu_button")
+                                )
+                                if (isGroup && canSend) {
+                                    DropdownMenuItem(
+                                        text = { Text(str("Create Poll", "পোল তৈরি করুন")) },
+                                        leadingIcon = { Icon(Icons.Default.Poll, contentDescription = null) },
+                                        onClick = {
+                                            showHeaderMenu = false
+                                            showCreatePollDialog = true
+                                        },
+                                        modifier = Modifier.testTag("chat_create_poll_menu_button")
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isMuted) str("Unmute notifications", "মিউট বন্ধ করুন")
+                                            else str("Mute notifications", "মিউট করুন")
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isMuted) Icons.Default.Notifications else Icons.Default.NotificationsOff,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showHeaderMenu = false
+                                        viewModel.toggleMute()
+                                    },
+                                    modifier = Modifier.testTag("chat_mute_menu_button")
+                                )
                                 DropdownMenuItem(
                                     text = { Text(str("Search chat", "চ্যাট খুঁজুন")) },
                                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -584,6 +722,61 @@ fun ChatScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = ongoingRoomCall != null && !ongoingRoomCall.isTerminal()) {
+                    val liveCall = ongoingRoomCall
+                    if (liveCall != null) {
+                        Surface(
+                            color = MewOnlineGreen.copy(alpha = 0.16f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onJoinCall(liveCall) }
+                                .testTag("chat_ongoing_call_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (liveCall.resolvedType() == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
+                                    contentDescription = null,
+                                    tint = MewOnlineGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (liveCall.resolvedType() == CallType.VIDEO) {
+                                            str("Ongoing group video call", "গ্রুপ ভিডিও কল চলছে")
+                                        } else {
+                                            str("Ongoing group voice call", "গ্রুপ ভয়েস কল চলছে")
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MewOnlineGreen
+                                    )
+                                    val count = liveCall.activeParticipantUids.size.coerceAtLeast(1)
+                                    Text(
+                                        text = str("$count joined • Tap to join", "$count জন যুক্ত আছেন • জয়েন করতে ট্যাপ করুন"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(
+                                    onClick = { onJoinCall(liveCall) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = MewOnlineGreen),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("chat_join_ongoing_call_button")
+                                ) {
+                                    Text(str("Join", "জয়েন"), fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
                         }
                     }
                 }
@@ -741,6 +934,10 @@ fun ChatScreen(
                                             audioSpeed = audioSpeed,
                                             isHighlighted = flashedId == msg.id,
                                             fallbackLinkPreview = fallbackPreview,
+                                            isGroup = isGroup,
+                                            membersMap = membersMap,
+                                            isSenderAdmin = room?.isAdmin(msg.senderId) == true,
+                                            isGroupAdmin = room?.isAdmin(viewModel.currentUserId) == true,
                                             onLongPress = { selectedMessageForSheet = msg },
                                             onSwipeReply = { viewModel.startReply(msg) },
                                             onJumpToReply = { targetId ->
@@ -771,15 +968,18 @@ fun ChatScreen(
                                             onPlayAudio = { viewModel.toggleAudioPlayback(msg) },
                                             onSeekAudio = { frac -> viewModel.seekAudio(msg, frac) },
                                             onCycleAudioSpeed = { viewModel.cycleAudioSpeed() },
-                                            onTranscribeAudio = { viewModel.transcribeVoiceMessage(msg) }
+                                            onTranscribeAudio = { viewModel.transcribeVoiceMessage(msg) },
+                                            onVotePoll = { idx, allowMulti -> viewModel.voteInPoll(msg, idx, allowMulti) },
+                                            onClosePoll = { viewModel.closePoll(msg) }
                                         )
                                     }
 
-                                    if (partnerMember?.typing == true) {
+                                    if (typingMembers.isNotEmpty()) {
                                         item(key = "partner_typing_indicator") {
+                                            val firstTyper = typingMembers.first()
                                             TypingIndicatorBubble(
-                                                partnerName = partnerName,
-                                                partnerAvatarBase64 = partnerMember?.avatarBase64.orEmpty()
+                                                partnerName = firstTyper.displayName.ifBlank { "Member" },
+                                                partnerAvatarBase64 = firstTyper.avatarBase64
                                             )
                                         }
                                     }
@@ -892,11 +1092,15 @@ fun ChatScreen(
                 }
 
                 // Reply or Edit bar
+                val replyAuthorName = replyTo?.let { r ->
+                    if (r.senderId == viewModel.currentUserId) myName
+                    else membersMap[r.senderId]?.displayName?.ifBlank { partnerName } ?: partnerName
+                }.orEmpty()
                 val activeBannerTitle = when {
                     editingMessage != null -> str("Editing message", "মেসেজ এডিট করছেন")
                     replyTo != null -> str(
-                        "Replying to ${if (replyTo?.senderId == viewModel.currentUserId) myName else partnerName}",
-                        "${if (replyTo?.senderId == viewModel.currentUserId) myName else partnerName}-কে উত্তর দিচ্ছেন"
+                        "Replying to $replyAuthorName",
+                        "$replyAuthorName-কে উত্তর দিচ্ছেন"
                     )
                     else -> null
                 }
@@ -965,6 +1169,38 @@ fun ChatScreen(
                             modifier = Modifier.padding(14.dp)
                         )
                     }
+                } else if (room != null && !canSend) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                            .clickable(onClick = onOpenGroupInfo)
+                            .testTag("chat_admin_only_banner"),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = str(
+                                    "Only group admins can send messages",
+                                    "শুধুমাত্র গ্রুপ এডমিনরা মেসেজ পাঠাতে পারবেন"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 } else if (isRecording) {
                     VoiceRecordingBar(
                         elapsedMs = recordingElapsedMs,
@@ -975,7 +1211,65 @@ fun ChatScreen(
                         onSend = { viewModel.sendVoiceRecording() }
                     )
                 } else {
+                    val mentionQuery = remember(composerText, isGroup) {
+                        if (!isGroup) null
+                        else {
+                            val idx = composerText.lastIndexOf('@')
+                            if (idx >= 0 && (idx == 0 || composerText[idx - 1].isWhitespace())) {
+                                val token = composerText.substring(idx + 1)
+                                if (!token.contains(' ') && !token.contains('\n')) token.lowercase() else null
+                            } else null
+                        }
+                    }
+                    val mentionMatches = remember(mentionQuery, membersList, viewModel.currentUserId) {
+                        if (mentionQuery == null) emptyList()
+                        else membersList.filter {
+                            it.userId != viewModel.currentUserId &&
+                                (mentionQuery.isEmpty() || it.displayName.lowercase().contains(mentionQuery))
+                        }.take(8)
+                    }
+
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        AnimatedVisibility(visible = mentionMatches.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .testTag("group_mention_picker"),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                items(mentionMatches, key = { it.userId }) { member ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                        shadowElevation = 4.dp,
+                                        modifier = Modifier
+                                            .clickable { viewModel.insertMention(member) }
+                                            .testTag("mention_chip_${member.userId}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            MemberAvatar(
+                                                name = member.displayName.ifBlank { member.phoneLabel },
+                                                avatarBase64 = member.avatarBase64,
+                                                sizeDp = 24
+                                            )
+                                            Text(
+                                                text = "@${member.displayName.ifBlank { member.phoneLabel }}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         AnimatedVisibility(
                             visible = showAttachmentMenu,
                             enter = fadeIn(tween(150)) +
@@ -1097,6 +1391,46 @@ fun ChatScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
+
+                                    if (isGroup) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .clickable {
+                                                    showAttachmentMenu = false
+                                                    showCreatePollDialog = true
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .testTag("attach_option_poll")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(50.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(Color(0xFFF59E0B), Color(0xFFEF4444))
+                                                        )
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Poll,
+                                                    contentDescription = "Create Group Poll",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = str("Poll", "পোল"),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1215,6 +1549,7 @@ fun ChatScreen(
         EmojiAndActionSheet(
             message = msg,
             isMine = msg.senderId == viewModel.currentUserId,
+            canDeleteForEveryone = msg.senderId == viewModel.currentUserId || (isGroup && room?.isAdmin(viewModel.currentUserId) == true),
             isPinned = room?.pinnedMessageId == msg.id,
             currentUid = viewModel.currentUserId,
             onDismiss = { selectedMessageForSheet = null },
@@ -1233,6 +1568,15 @@ fun ChatScreen(
             onSuggestReplies = { viewModel.suggestRepliesFor(msg) },
             onHideForMe = { viewModel.hideForMe(msg) },
             onDeleteForEveryone = { viewModel.deleteForEveryone(msg) }
+        )
+    }
+
+    if (showCreatePollDialog) {
+        CreatePollDialog(
+            onDismiss = { showCreatePollDialog = false },
+            onSubmit = { question, options, allowMulti ->
+                viewModel.sendPoll(question, options, allowMulti)
+            }
         )
     }
 

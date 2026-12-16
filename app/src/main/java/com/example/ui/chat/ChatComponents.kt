@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,7 +58,9 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Timer
@@ -107,6 +111,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.example.data.ChatMessage
 import com.example.data.MessageType
+import com.example.data.PollData
 import com.example.data.RoomMember
 import com.example.media.LinkPreviewData
 import com.example.media.LinkUtils
@@ -733,15 +738,19 @@ private fun ChatLinkPreviewCard(
     }
 }
 
+private val MENTION_REGEX = Regex("@[A-Za-z0-9_\\-]+")
+
 @Composable
 private fun LinkifiedMessageText(
     text: String,
     primaryColor: Color,
     linkColor: Color,
+    mentionColor: Color,
     onOpenLink: (String) -> Unit
 ) {
     val spans = remember(text) { LinkUtils.extractUrlsWithRanges(text) }
-    if (spans.isEmpty()) {
+    val mentionMatches = remember(text) { MENTION_REGEX.findAll(text).map { it.range }.toList() }
+    if (spans.isEmpty() && mentionMatches.isEmpty()) {
         Text(
             text = text,
             style = MaterialTheme.typography.bodyLarge,
@@ -750,9 +759,19 @@ private fun LinkifiedMessageText(
         return
     }
 
-    val annotated = remember(text, spans, linkColor) {
+    val annotated = remember(text, spans, mentionMatches, linkColor, mentionColor) {
         buildAnnotatedString {
             append(text)
+            mentionMatches.forEach { range ->
+                addStyle(
+                    style = SpanStyle(
+                        color = mentionColor,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    start = range.first,
+                    end = range.last + 1
+                )
+            }
             spans.forEach { span ->
                 addLink(
                     clickable = LinkAnnotation.Clickable(
@@ -781,6 +800,43 @@ private fun LinkifiedMessageText(
     )
 }
 
+private val GROUP_NAME_PALETTE = listOf(
+    Color(0xFF0284C7),
+    Color(0xFF0D9488),
+    Color(0xFF7C3AED),
+    Color(0xFFD97706),
+    Color(0xFFDC2626),
+    Color(0xFF059669),
+    Color(0xFFDB2777)
+)
+
+private fun senderAccentColor(uid: String): Color =
+    GROUP_NAME_PALETTE[abs(uid.hashCode()) % GROUP_NAME_PALETTE.size]
+
+@Composable
+fun SystemEventPill(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+            tonalElevation = 1.dp
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MessageBubbleRow(
@@ -801,6 +857,10 @@ fun MessageBubbleRow(
     audioSpeed: Float,
     isHighlighted: Boolean,
     fallbackLinkPreview: LinkPreviewData? = null,
+    isGroup: Boolean = false,
+    membersMap: Map<String, RoomMember> = emptyMap(),
+    isSenderAdmin: Boolean = false,
+    isGroupAdmin: Boolean = false,
     onLongPress: () -> Unit,
     onSwipeReply: () -> Unit,
     onJumpToReply: (String) -> Unit,
@@ -811,13 +871,23 @@ fun MessageBubbleRow(
     onPlayAudio: () -> Unit,
     onSeekAudio: (Float) -> Unit,
     onCycleAudioSpeed: () -> Unit,
-    onTranscribeAudio: () -> Unit
+    onTranscribeAudio: () -> Unit,
+    onVotePoll: (Int, Boolean) -> Unit = { _, _ -> },
+    onClosePoll: () -> Unit = {}
 ) {
+    if (!message.deleted && message.resolvedType() == MessageType.SYSTEM) {
+        SystemEventPill(message.text)
+        return
+    }
+
     val extras = LocalMewThemeExtras.current
     val accent = MaterialTheme.colorScheme.primary
     val scope = rememberCoroutineScope()
     val offsetX = remember(message.id) { Animatable(0f) }
     val triggerPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val senderMember = if (isGroup) membersMap[message.senderId] else partnerMember
+    val senderDisplayName = senderMember?.displayName?.ifBlank { senderMember.phoneLabel }
+        ?: if (isGroup) "Member" else partnerName
 
     val imageBitmap = remember(message.mediaPayload, message.type, message.mediaDurationMs) {
         if (message.resolvedType() == MessageType.IMAGE && !message.deleted && !message.isViewOncePhoto()) {
@@ -925,8 +995,8 @@ fun MessageBubbleRow(
             ) {
                 if (!isMine) {
                     MemberAvatar(
-                        name = partnerName,
-                        avatarBase64 = partnerMember?.avatarBase64.orEmpty(),
+                        name = senderDisplayName,
+                        avatarBase64 = senderMember?.avatarBase64.orEmpty(),
                         sizeDp = 26,
                         onlineDot = false
                     )
@@ -974,7 +1044,7 @@ fun MessageBubbleRow(
                                             )
                                         }
                                     }
-                                    MessageType.AUDIO -> Unit
+                                    MessageType.AUDIO, MessageType.POLL, MessageType.SYSTEM -> Unit
                                 }
                             }
                         },
@@ -995,6 +1065,25 @@ fun MessageBubbleRow(
                     val mutedTextColor = if (isMine) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (isGroup && !isMine) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = senderDisplayName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = senderAccentColor(message.senderId),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isSenderAdmin) {
+                                    TagBadge(str("Admin", "এডমিন"), MewOnlineGreen)
+                                }
+                            }
+                        }
+
                         if (isUrgent || isQuestion) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (isUrgent) {
@@ -1007,7 +1096,8 @@ fun MessageBubbleRow(
                         }
 
                         if (repliedMessage != null) {
-                            val replyAuthor = if (repliedMessage.senderId == currentUid) myName else partnerName
+                            val replyAuthor = if (repliedMessage.senderId == currentUid) myName
+                            else membersMap[repliedMessage.senderId]?.displayName?.ifBlank { partnerName } ?: partnerName
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1272,6 +1362,31 @@ fun MessageBubbleRow(
                                 }
                             }
 
+                            MessageType.POLL -> {
+                                val poll = remember(message.text) { message.parsePoll() }
+                                if (poll == null) {
+                                    Text(text = message.text, color = primaryTextColor)
+                                } else {
+                                    PollMessageCard(
+                                        message = message,
+                                        poll = poll,
+                                        isMine = isMine,
+                                        canClose = (isMine || isGroupAdmin) && !message.pollClosed,
+                                        currentUid = currentUid,
+                                        membersMap = membersMap,
+                                        primaryTextColor = primaryTextColor,
+                                        mutedTextColor = mutedTextColor,
+                                        accent = accent,
+                                        onVote = { idx -> onVotePoll(idx, poll.allowMultiple) },
+                                        onClosePoll = onClosePoll
+                                    )
+                                }
+                            }
+
+                            MessageType.SYSTEM -> {
+                                Text(text = message.text, color = primaryTextColor)
+                            }
+
                             MessageType.TEXT -> {
                                 if (linkPreview != null) {
                                     ChatLinkPreviewCard(
@@ -1285,6 +1400,7 @@ fun MessageBubbleRow(
                                         text = message.text,
                                         primaryColor = primaryTextColor,
                                         linkColor = if (isMine) Color(0xFFBAE6FD) else accent,
+                                        mentionColor = if (isMine) Color(0xFFFDE68A) else accent,
                                         onOpenLink = { url ->
                                             onOpenLink(
                                                 url,
@@ -1359,10 +1475,14 @@ fun MessageBubbleRow(
                                         color = mutedTextColor
                                     )
                                 } else {
-                                    val isRead = partnerMember != null &&
-                                        partnerMember.sendReadReceipts &&
-                                        partnerMember.readMs >= message.clientTimeMs
-                                    val isDelivered = partnerMember != null && partnerMember.deliveredMs >= message.clientTimeMs
+                                    val others = if (isGroup) {
+                                        membersMap.values.filter { it.userId != currentUid }
+                                    } else {
+                                        listOfNotNull(partnerMember)
+                                    }
+                                    val receiptOthers = others.filter { it.sendReadReceipts }
+                                    val isRead = receiptOthers.isNotEmpty() && receiptOthers.all { it.readMs >= message.clientTimeMs }
+                                    val isDelivered = others.any { it.deliveredMs >= message.clientTimeMs }
                                     val icon = if (isRead || isDelivered) Icons.Default.DoneAll else Icons.Default.Done
                                     val tint = if (isRead) MewReadTickBlue else mutedTextColor
                                     Icon(
@@ -1414,6 +1534,194 @@ fun MessageBubbleRow(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PollMessageCard(
+    message: ChatMessage,
+    poll: PollData,
+    isMine: Boolean,
+    canClose: Boolean,
+    currentUid: String,
+    membersMap: Map<String, RoomMember>,
+    primaryTextColor: Color,
+    mutedTextColor: Color,
+    accent: Color,
+    onVote: (Int) -> Unit,
+    onClosePoll: () -> Unit
+) {
+    var showVoters by remember(message.id) { mutableStateOf(false) }
+    val mySelected = message.mySelectedOptions(currentUid)
+    val totalVoters = message.pollVotes.size
+    val totalSelections = poll.options.indices.sumOf { idx -> message.votesForOption(idx).size }.coerceAtLeast(1)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("poll_card_${message.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Poll,
+                contentDescription = null,
+                tint = if (isMine) Color.White else accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = poll.question,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = primaryTextColor
+            )
+        }
+
+        Text(
+            text = when {
+                message.pollClosed -> str("Poll closed", "পোল বন্ধ হয়েছে")
+                poll.allowMultiple -> str("Select one or more", "একাধিক উত্তর বেছে নিতে পারবেন")
+                else -> str("Select one", "যেকোনো একটি বেছে নিন")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = mutedTextColor
+        )
+
+        poll.options.forEachIndexed { idx, optionLabel ->
+            val voters = message.votesForOption(idx)
+            val selected = idx in mySelected
+            val fractionTarget = if (totalVoters > 0) {
+                (voters.size.toFloat() / totalSelections.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            val animatedFrac by animateFloatAsState(
+                targetValue = fractionTarget,
+                animationSpec = tween(320),
+                label = "poll_opt_${message.id}_$idx"
+            )
+            val optionBg = Color.Black.copy(alpha = if (isMine) 0.20f else 0.06f)
+            val barFillColor = if (selected) {
+                if (isMine) Color.White.copy(alpha = 0.30f) else accent.copy(alpha = 0.22f)
+            } else {
+                if (isMine) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+            }
+            val optionBorder = if (selected) {
+                if (isMine) Color.White.copy(alpha = 0.8f) else accent
+            } else {
+                Color.Transparent
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(optionBg)
+                        .border(1.dp, optionBorder, RoundedCornerShape(12.dp))
+                        .clickable(enabled = !message.pollClosed) { onVote(idx) }
+                        .testTag("poll_option_${message.id}_$idx")
+                ) {
+                    if (animatedFrac > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(animatedFrac)
+                                    .background(barFillColor)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (selected) "Selected" else "Vote option",
+                            tint = if (selected) {
+                                if (isMine) Color.White else accent
+                            } else mutedTextColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = primaryTextColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = voters.size.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryTextColor
+                        )
+                    }
+                }
+
+                if (showVoters && voters.isNotEmpty()) {
+                    val youLabel = str("You", "আপনি")
+                    val voterNames = voters.joinToString(", ") { uid ->
+                        if (uid == currentUid) youLabel
+                        else membersMap[uid]?.displayName?.ifBlank { membersMap[uid]?.phoneLabel } ?: "Member"
+                    }
+                    Text(
+                        text = voterNames,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = mutedTextColor,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (totalVoters == 1) str("1 vote", "১টি ভোট") else str("$totalVoters votes", "${totalVoters}টি ভোট"),
+                style = MaterialTheme.typography.labelSmall,
+                color = mutedTextColor
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (totalVoters > 0) {
+                    TextButton(
+                        onClick = { showVoters = !showVoters },
+                        modifier = Modifier.testTag("poll_view_votes_${message.id}")
+                    ) {
+                        Text(
+                            text = if (showVoters) str("Hide votes", "লুকান") else str("View votes", "ভোট দেখুন"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isMine) Color.White else accent
+                        )
+                    }
+                }
+                if (canClose) {
+                    TextButton(
+                        onClick = onClosePoll,
+                        modifier = Modifier.testTag("poll_close_${message.id}")
+                    ) {
+                        Text(
+                            text = str("Close Poll", "বন্ধ করুন"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isMine) Color(0xFFFDE68A) else MewUrgentRed
+                        )
                     }
                 }
             }

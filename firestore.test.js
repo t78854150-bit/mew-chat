@@ -308,3 +308,306 @@ test("Audio/Video call signaling: creation, query alignment, accept/end lifecycl
   await assertSucceeds(aliceDb.collection("calls").doc(declineId).set(baseCall(ROOM_ID, ALICE, BOB, [ALICE, BOB], "AUDIO")));
   await assertSucceeds(bobDb.collection("calls").doc(declineId).update({ status: "DECLINED", endedAtMs: Date.now(), updatedAt: ts() }));
 });
+
+const CAROL = "carol_uid_3";
+const DAVE = "dave_uid_4";
+const GROUP_ID = "grp_team_mew_1";
+const INVITE_CODE = "MEW-TEAM99AABB";
+
+function baseGroupRoom(creatorId, members, admins = [creatorId], overrides = {}) {
+  const now = ts();
+  return {
+    creatorId,
+    roomType: "GROUP",
+    groupName: "Mew Builders",
+    groupDescription: "End-to-end encrypted group",
+    groupAvatarBase64: "",
+    memberUids: members,
+    adminUids: admins,
+    onlyAdminsCanMessage: false,
+    onlyAdminsCanEditInfo: true,
+    onlyAdminsCanAddMembers: true,
+    inviteCode: "",
+    inviteEnabled: false,
+    pinnedMessageId: "",
+    blockedBy: [],
+    lastMessageCipher: "",
+    lastMessageType: "",
+    lastMessageSenderId: "",
+    lastMessageTimeMs: 0,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function baseGroupMember(uid, name, phone, role = "MEMBER") {
+  return {
+    ...baseMember(uid, name, phone),
+    role,
+    encryptedGroupKey: `GK1:senderPub:wrapped_${uid}`,
+  };
+}
+
+function basePollMessage(senderId, members) {
+  return {
+    ...baseEncryptedMessage(senderId, members, "E2EE:v1:pollJson=="),
+    type: "POLL",
+    pollVotes: {},
+    pollClosed: false,
+  };
+}
+
+function baseGroupCall(roomId, callerId, members, groupName = "Mew Builders", callType = "VIDEO") {
+  const now = ts();
+  return {
+    roomId,
+    callerId,
+    calleeId: "GROUP",
+    callScope: "GROUP",
+    groupName,
+    memberUids: members,
+    activeParticipantUids: [callerId],
+    callerName: "Alice",
+    callerAvatarBase64: "",
+    calleeName: groupName,
+    calleeAvatarBase64: "",
+    channelName: "mew_grp_call_1",
+    callType,
+    status: "RINGING",
+    ringedAtMs: 0,
+    answeredAtMs: 0,
+    endedAtMs: 0,
+    startedClientMs: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+test("Group creation, admin permissions, membership management, and removed member isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
+  await assertSucceeds(carolDb.collection("users").doc(CAROL).set(baseUser(CAROL, "Carol", "+8801811111111", "8801811111111")));
+
+  // Creator must include self in adminUids; non-member Eve cannot create group
+  await assertFails(aliceDb.collection("rooms").doc("grp_bad").set(baseGroupRoom(ALICE, [ALICE, BOB], [BOB])));
+  await assertFails(eveDb.collection("rooms").doc("grp_spoof").set(baseGroupRoom(ALICE, [ALICE, BOB], [ALICE])));
+
+  // Alice creates GROUP room with Bob
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).set(baseGroupRoom(ALICE, [ALICE, BOB], [ALICE])));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("members").doc(ALICE).set(baseGroupMember(ALICE, "Alice", PHONE_1, "ADMIN")));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("members").doc(BOB).set(baseGroupMember(BOB, "Bob", PHONE_2, "MEMBER")));
+
+  // Members can list members subcollection; Eve cannot
+  await assertSucceeds(bobDb.collection("rooms").doc(GROUP_ID).collection("members").get());
+  await assertFails(eveDb.collection("rooms").doc(GROUP_ID).collection("members").get());
+
+  // onlyAdminsCanEditInfo = true -> Bob denied editing group info; Alice allowed
+  await assertFails(bobDb.collection("rooms").doc(GROUP_ID).update({ groupName: "Bob's Group", updatedAt: ts() }));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({ groupName: "Mew Core", updatedAt: ts() }));
+
+  // Bob cannot escalate self to admin or change onlyAdminsCanMessage
+  await assertFails(bobDb.collection("rooms").doc(GROUP_ID).update({ adminUids: [ALICE, BOB], updatedAt: ts() }));
+  await assertFails(bobDb.collection("rooms").doc(GROUP_ID).update({ onlyAdminsCanMessage: true, updatedAt: ts() }));
+
+  // Admin locks chat (onlyAdminsCanMessage = true) -> Bob blocked from sending TEXT messages
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({ onlyAdminsCanMessage: true, updatedAt: ts() }));
+  await assertFails(bobDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("m_blocked").set(baseEncryptedMessage(BOB, [ALICE, BOB])));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("m_admin").set(baseEncryptedMessage(ALICE, [ALICE, BOB])));
+
+  // Unlock messaging & allow all members to add others
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({
+    onlyAdminsCanMessage: false,
+    onlyAdminsCanAddMembers: false,
+    updatedAt: ts(),
+  }));
+
+  // Bob adds Carol (allowed when onlyAdminsCanAddMembers == false), then creates Carol's member doc
+  await assertSucceeds(bobDb.collection("rooms").doc(GROUP_ID).update({
+    memberUids: [ALICE, BOB, CAROL],
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(bobDb.collection("rooms").doc(GROUP_ID).collection("members").doc(CAROL).set(baseGroupMember(CAROL, "Carol", "+8801811111111", "MEMBER")));
+
+  // Non-admin Bob CANNOT remove Carol
+  await assertFails(bobDb.collection("rooms").doc(GROUP_ID).update({ memberUids: [ALICE, BOB], updatedAt: ts() }));
+
+  // Admin Alice promotes Bob to Admin, then removes Carol
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({ adminUids: [ALICE, BOB], updatedAt: ts() }));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("members").doc(BOB).update({ role: "ADMIN", updatedAt: ts() }));
+
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({
+    memberUids: [ALICE, BOB],
+    adminUids: [ALICE, BOB],
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("members").doc(CAROL).delete());
+
+  // Removed member Carol loses access to group room and messages immediately
+  await assertFails(carolDb.collection("rooms").doc(GROUP_ID).get());
+  await assertFails(carolDb.collection("rooms").doc(GROUP_ID).collection("messages").where("memberUids", "array-contains", CAROL).get());
+
+  // Bob leaves cleanly (demotes self to non-admin if removing self from memberUids)
+  await assertSucceeds(bobDb.collection("rooms").doc(GROUP_ID).update({
+    memberUids: [ALICE],
+    adminUids: [ALICE],
+    updatedAt: ts(),
+  }));
+});
+
+test("Group polls, single-user vote isolation, admin moderation, and invite-link join", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const daveDb = testEnv.authenticatedContext(DAVE).firestore();
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
+  await assertSucceeds(daveDb.collection("users").doc(DAVE).set(baseUser(DAVE, "Dave", "+8801911111111", "8801911111111")));
+
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).set(baseGroupRoom(ALICE, [ALICE, BOB], [ALICE])));
+
+  // Bob creates a group POLL
+  const pollRef = bobDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("poll_1");
+  await assertSucceeds(pollRef.set(basePollMessage(BOB, [ALICE, BOB])));
+
+  // Alice votes; Bob votes; Bob CANNOT tamper with Alice's vote
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("poll_1").update({
+    pollVotes: { [ALICE]: "0" },
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(pollRef.update({
+    pollVotes: { [ALICE]: "0", [BOB]: "1" },
+    updatedAt: ts(),
+  }));
+  await assertFails(pollRef.update({
+    pollVotes: { [ALICE]: "1", [BOB]: "1" },
+    updatedAt: ts(),
+  }));
+
+  // Group Admin Alice closes Bob's poll; subsequent votes are rejected
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("poll_1").update({
+    pollClosed: true,
+    updatedAt: ts(),
+  }));
+  await assertFails(pollRef.update({
+    pollVotes: { [ALICE]: "0", [BOB]: "0" },
+    updatedAt: ts(),
+  }));
+
+  // Group Admin Alice deletes Bob's normal message for everyone
+  const bobMsgRef = bobDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("bob_msg");
+  await assertSucceeds(bobMsgRef.set(baseEncryptedMessage(BOB, [ALICE, BOB])));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).collection("messages").doc("bob_msg").update({
+    deleted: true,
+    text: "",
+    mediaPayload: "",
+    reactions: {},
+    updatedAt: ts(),
+  }));
+
+  // Admin creates invite doc & enables invite on room
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).update({
+    inviteCode: INVITE_CODE,
+    inviteEnabled: true,
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(aliceDb.collection("groupInvites").doc(INVITE_CODE).set({
+    inviteCode: INVITE_CODE,
+    roomId: GROUP_ID,
+    creatorId: ALICE,
+    groupName: "Mew Builders",
+    groupDescription: "End-to-end encrypted group",
+    groupAvatarBase64: "",
+    memberCount: 2,
+    inviteWrappedKey: "IK1:ivAndWrappedGroupKey==",
+    enabled: true,
+    createdAt: ts(),
+    updatedAt: ts(),
+  }));
+
+  // Dave can look up exact inviteCode, CANNOT list all groupInvites
+  await assertSucceeds(daveDb.collection("groupInvites").doc(INVITE_CODE).get());
+  await assertFails(daveDb.collection("groupInvites").get());
+
+  // Dave cannot escalate self to admin while joining via invite
+  await assertFails(daveDb.collection("rooms").doc(GROUP_ID).update({
+    memberUids: [ALICE, BOB, DAVE],
+    adminUids: [ALICE, DAVE],
+    updatedAt: ts(),
+  }));
+
+  // Dave self-joins group via valid invite link, writes own member doc & increments memberCount
+  await assertSucceeds(daveDb.collection("rooms").doc(GROUP_ID).update({
+    memberUids: [ALICE, BOB, DAVE],
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(daveDb.collection("rooms").doc(GROUP_ID).collection("members").doc(DAVE).set(baseGroupMember(DAVE, "Dave", "+8801911111111", "MEMBER")));
+  await assertSucceeds(daveDb.collection("groupInvites").doc(INVITE_CODE).update({
+    memberCount: 3,
+    updatedAt: ts(),
+  }));
+});
+
+test("Multi-party group call signaling: ringing, late joiners, leave without terminating active call, and final end", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).set(baseUser(ALICE, "Alice", PHONE_1, KEY_1)));
+  await assertSucceeds(bobDb.collection("users").doc(BOB).set(baseUser(BOB, "Bob", PHONE_2, KEY_2)));
+  await assertSucceeds(carolDb.collection("users").doc(CAROL).set(baseUser(CAROL, "Carol", "+8801811111111", "8801811111111")));
+  await assertSucceeds(aliceDb.collection("rooms").doc(GROUP_ID).set(baseGroupRoom(ALICE, [ALICE, BOB, CAROL], [ALICE])));
+
+  const gCallId = "gcall_901";
+  const aRef = aliceDb.collection("calls").doc(gCallId);
+  const bRef = bobDb.collection("calls").doc(gCallId);
+  const cRef = carolDb.collection("calls").doc(gCallId);
+
+  await assertSucceeds(aRef.set(baseGroupCall(GROUP_ID, ALICE, [ALICE, BOB, CAROL])));
+  await assertFails(eveDb.collection("calls").doc(gCallId).get());
+
+  // Bob acknowledges ringing; Bob joins call
+  await assertSucceeds(bRef.update({ ringedAtMs: Date.now(), updatedAt: ts() }));
+  await assertSucceeds(bRef.update({
+    status: "ACCEPTED",
+    answeredAtMs: Date.now(),
+    activeParticipantUids: [ALICE, BOB],
+    updatedAt: ts(),
+  }));
+
+  // Carol late-joins while call is already ACCEPTED
+  await assertSucceeds(cRef.update({
+    status: "ACCEPTED",
+    answeredAtMs: Date.now(),
+    activeParticipantUids: [ALICE, BOB, CAROL],
+    updatedAt: ts(),
+  }));
+
+  // Bob leaves; call stays ACCEPTED because Alice & Carol remain active
+  await assertSucceeds(bRef.update({
+    status: "ACCEPTED",
+    endedAtMs: Date.now(),
+    activeParticipantUids: [ALICE, CAROL],
+    updatedAt: ts(),
+  }));
+
+  // Alice & Carol leave; final participant transitions status to ENDED
+  await assertSucceeds(aRef.update({
+    status: "ACCEPTED",
+    endedAtMs: Date.now(),
+    activeParticipantUids: [CAROL],
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(cRef.update({
+    status: "ENDED",
+    endedAtMs: Date.now(),
+    activeParticipantUids: [],
+    updatedAt: ts(),
+  }));
+});

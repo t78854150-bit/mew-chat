@@ -125,6 +125,170 @@ object E2eeCryptoManager {
         }.getOrNull()
     }
 
+    private const val GROUP_WRAP_PREFIX = "GK1:"
+    private const val INVITE_WRAP_PREFIX = "IK1:"
+
+    fun generateGroupSecretKey(): SecretKey {
+        val bytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+        return SecretKeySpec(bytes, "AES")
+    }
+
+    fun wrapGroupKeyForMember(
+        myIdentity: E2eeIdentity,
+        recipientPublicKeyB64: String,
+        groupKey: SecretKey,
+        roomId: String
+    ): String {
+        if (recipientPublicKeyB64.isBlank() || roomId.isBlank()) return ""
+        return runCatching {
+            val recipientPub = decodePublicKey(recipientPublicKeyB64) ?: return ""
+            val agreement = KeyAgreement.getInstance("ECDH")
+            agreement.init(myIdentity.privateKey)
+            agreement.doPhase(recipientPub, true)
+            val sharedSecret = agreement.generateSecret()
+            val wrapBytes = hkdfSha256(
+                ikm = sharedSecret,
+                salt = roomId.toByteArray(Charsets.UTF_8),
+                info = "MewChat-GroupKeyWrap-v1|$roomId".toByteArray(Charsets.UTF_8)
+            )
+            val wrapKey = SecretKeySpec(wrapBytes, "AES")
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, wrapKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(roomId.toByteArray(Charsets.UTF_8))
+            val encrypted = cipher.doFinal(groupKey.encoded)
+            val combined = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            val payloadB64 = Base64.encodeToString(combined, Base64.NO_WRAP)
+            "$GROUP_WRAP_PREFIX${myIdentity.publicKeyB64}:$payloadB64"
+        }.onFailure {
+            Log.w(TAG, "wrapGroupKeyForMember failed: ${it.message}")
+        }.getOrDefault("")
+    }
+
+    fun unwrapGroupKeyFromMember(
+        myIdentity: E2eeIdentity,
+        wrappedPayload: String,
+        roomId: String
+    ): SecretKey? {
+        if (!wrappedPayload.startsWith(GROUP_WRAP_PREFIX) || roomId.isBlank()) return null
+        return runCatching {
+            val rest = wrappedPayload.removePrefix(GROUP_WRAP_PREFIX)
+            val splitIdx = rest.indexOf(':')
+            if (splitIdx <= 0) return null
+            val senderPubB64 = rest.substring(0, splitIdx)
+            val combined = Base64.decode(rest.substring(splitIdx + 1), Base64.NO_WRAP)
+            if (combined.size <= GCM_IV_BYTES + 16) return null
+            val senderPub = decodePublicKey(senderPubB64) ?: return null
+            val agreement = KeyAgreement.getInstance("ECDH")
+            agreement.init(myIdentity.privateKey)
+            agreement.doPhase(senderPub, true)
+            val sharedSecret = agreement.generateSecret()
+            val wrapBytes = hkdfSha256(
+                ikm = sharedSecret,
+                salt = roomId.toByteArray(Charsets.UTF_8),
+                info = "MewChat-GroupKeyWrap-v1|$roomId".toByteArray(Charsets.UTF_8)
+            )
+            val wrapKey = SecretKeySpec(wrapBytes, "AES")
+            val iv = combined.copyOfRange(0, GCM_IV_BYTES)
+            val cipherText = combined.copyOfRange(GCM_IV_BYTES, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, wrapKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(roomId.toByteArray(Charsets.UTF_8))
+            val rawGroupKey = cipher.doFinal(cipherText)
+            if (rawGroupKey.size != 32) return null
+            SecretKeySpec(rawGroupKey, "AES")
+        }.onFailure {
+            Log.w(TAG, "unwrapGroupKeyFromMember failed for room=$roomId: ${it.message}")
+        }.getOrNull()
+    }
+
+    fun wrapGroupKeyForInviteCode(
+        inviteCode: String,
+        groupKey: SecretKey,
+        roomId: String
+    ): String {
+        val cleanCode = inviteCode.trim().uppercase()
+        if (cleanCode.length < 8 || roomId.isBlank()) return ""
+        return runCatching {
+            val wrapBytes = hkdfSha256(
+                ikm = cleanCode.toByteArray(Charsets.UTF_8),
+                salt = roomId.toByteArray(Charsets.UTF_8),
+                info = "MewChat-InviteWrap-v1|$roomId".toByteArray(Charsets.UTF_8)
+            )
+            val wrapKey = SecretKeySpec(wrapBytes, "AES")
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, wrapKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(roomId.toByteArray(Charsets.UTF_8))
+            val encrypted = cipher.doFinal(groupKey.encoded)
+            val combined = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            INVITE_WRAP_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrDefault("")
+    }
+
+    fun unwrapGroupKeyFromInviteCode(
+        inviteCode: String,
+        wrappedPayload: String,
+        roomId: String
+    ): SecretKey? {
+        val cleanCode = inviteCode.trim().uppercase()
+        if (!wrappedPayload.startsWith(INVITE_WRAP_PREFIX) || cleanCode.length < 8 || roomId.isBlank()) {
+            return null
+        }
+        return runCatching {
+            val combined = Base64.decode(wrappedPayload.removePrefix(INVITE_WRAP_PREFIX), Base64.NO_WRAP)
+            if (combined.size <= GCM_IV_BYTES + 16) return null
+            val wrapBytes = hkdfSha256(
+                ikm = cleanCode.toByteArray(Charsets.UTF_8),
+                salt = roomId.toByteArray(Charsets.UTF_8),
+                info = "MewChat-InviteWrap-v1|$roomId".toByteArray(Charsets.UTF_8)
+            )
+            val wrapKey = SecretKeySpec(wrapBytes, "AES")
+            val iv = combined.copyOfRange(0, GCM_IV_BYTES)
+            val cipherText = combined.copyOfRange(GCM_IV_BYTES, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, wrapKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(roomId.toByteArray(Charsets.UTF_8))
+            val rawGroupKey = cipher.doFinal(cipherText)
+            if (rawGroupKey.size != 32) return null
+            SecretKeySpec(rawGroupKey, "AES")
+        }.getOrNull()
+    }
+
+    fun saveCachedGroupKey(context: Context?, uid: String, roomId: String, groupKey: SecretKey) {
+        if (uid.isBlank() || roomId.isBlank()) return
+        roomKeyCache["GRP|$uid|$roomId"] = groupKey
+        if (context != null) {
+            val wrapped = wrapLocally(groupKey.encoded)
+            context.applicationContext
+                .getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("grp_${uid}_$roomId", wrapped)
+                .apply()
+        }
+    }
+
+    fun loadCachedGroupKey(context: Context?, uid: String, roomId: String): SecretKey? {
+        if (uid.isBlank() || roomId.isBlank()) return null
+        val cacheKey = "GRP|$uid|$roomId"
+        roomKeyCache[cacheKey]?.let { return it }
+        if (context == null) return null
+        val stored = context.applicationContext
+            .getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
+            .getString("grp_${uid}_$roomId", null)
+            .orEmpty()
+        if (stored.isBlank()) return null
+        val raw = unwrapLocally(stored) ?: return null
+        if (raw.size != 32) return null
+        val key = SecretKeySpec(raw, "AES")
+        roomKeyCache[cacheKey] = key
+        return key
+    }
+
     fun deriveRoomSecretKey(
         myUid: String,
         myPrivateKey: PrivateKey,

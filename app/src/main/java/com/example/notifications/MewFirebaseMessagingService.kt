@@ -92,26 +92,19 @@ class MewFirebaseMessagingService : FirebaseMessagingService() {
 
                         "message" -> {
                             if (!settings.notificationsEnabled || roomId.isBlank()) return@runCatching
+                            if (roomId in settings.mutedRoomIds) return@runCatching
                             if (AppVisibilityTracker.isRoomActiveInForeground(roomId)) return@runCatching
 
                             val chatRepo = ChatRepository(appCtx)
                             val room = chatRepo.fetchRoomOnce(roomId) ?: return@runCatching
-                            val partnerUid = room.memberUids.firstOrNull { it != currentUid } ?: return@runCatching
-                            val partner = chatRepo.fetchMemberOnce(roomId, partnerUid)
-                            val me = chatRepo.fetchMemberOnce(roomId, currentUid)
-                            val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(appCtx, currentUid)
-                            val roomKey = if (myIdentity != null && partner != null && partner.e2eePublicKey.isNotBlank()) {
-                                E2eeCryptoManager.deriveRoomSecretKey(
-                                    myUid = currentUid,
-                                    myPrivateKey = myIdentity.privateKey,
-                                    partnerPublicKeyB64 = partner.e2eePublicKey,
-                                    roomId = roomId
-                                )
-                            } else null
+                            val members = chatRepo.fetchRoomMembersOnce(roomId)
+                            val membersMap = members.associateBy { it.userId }
+                            val me = membersMap[currentUid]
+                            val roomKey = chatRepo.resolveRoomKey(room, members, currentUid)
 
                             val rawMessages = chatRepo.fetchRecentMessagesOnce(roomId, currentUid)
                             val unseen = rawMessages.filter { msg ->
-                                msg.senderId == partnerUid &&
+                                msg.senderId != currentUid &&
                                     !msg.deleted &&
                                     currentUid !in msg.hiddenFor &&
                                     msg.clientTimeMs > settings.lastNotifiedClientMs
@@ -120,21 +113,31 @@ class MewFirebaseMessagingService : FirebaseMessagingService() {
                                 val decMedia = when (msg.resolvedType()) {
                                     MessageType.IMAGE, MessageType.AUDIO ->
                                         E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, roomId)
-                                    MessageType.TEXT -> ""
+                                    MessageType.TEXT, MessageType.POLL, MessageType.SYSTEM -> ""
                                 }
                                 msg.copy(text = decText, mediaPayload = decMedia)
                             }
 
                             if (unseen.isNotEmpty()) {
                                 val maxTs = unseen.maxOf { it.clientTimeMs }
+                                val partner = members.firstOrNull { it.userId != currentUid }
+                                val title = if (room.isGroupRoom()) {
+                                    room.groupName.ifBlank { "Group Chat" }
+                                } else {
+                                    partner?.displayName?.ifBlank { senderName } ?: senderName
+                                }
+                                val avatar = if (room.isGroupRoom()) room.groupAvatarBase64 else partner?.avatarBase64.orEmpty()
                                 NotificationHelper.showIncomingMessagesNotification(
                                     context = appCtx,
                                     roomId = roomId,
                                     myName = me?.displayName ?: "Me",
                                     partnerName = partner?.displayName?.ifBlank { senderName } ?: senderName,
-                                    partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
+                                    partnerAvatarBase64 = avatar,
                                     messages = unseen,
-                                    discreet = settings.discreetNotifications
+                                    discreet = settings.discreetNotifications,
+                                    isGroup = room.isGroupRoom(),
+                                    groupTitle = title,
+                                    senderMembers = membersMap
                                 )
                                 prefsRepo.updateLastNotifiedClientMs(maxTs)
                             }

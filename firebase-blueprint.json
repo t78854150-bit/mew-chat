@@ -43,15 +43,25 @@
     },
     "ChatRoom": {
       "title": "ChatRoom",
-      "description": "Direct 1-to-1 encrypted chat room keyed deterministically by sorted member UIDs.",
+      "description": "1-to-1 DM or multi-member WhatsApp-style encrypted group chat room.",
       "type": "object",
       "properties": {
         "creatorId": { "type": "string" },
-        "memberUids": { "type": "array", "description": "Two paired Firebase UIDs." },
+        "roomType": { "type": "string", "enum": ["DM", "GROUP"], "description": "Conversation type; absent treated as DM." },
+        "groupName": { "type": "string", "description": "Group title (1-60 chars for GROUP)." },
+        "groupDescription": { "type": "string", "description": "Group description (0-500 chars)." },
+        "groupAvatarBase64": { "type": "string", "description": "Base64 group avatar image." },
+        "memberUids": { "type": "array", "description": "Member Firebase UIDs (2 for DM, 1-50 for GROUP)." },
+        "adminUids": { "type": "array", "description": "Admin Firebase UIDs for GROUP rooms." },
+        "onlyAdminsCanMessage": { "type": "boolean" },
+        "onlyAdminsCanEditInfo": { "type": "boolean" },
+        "onlyAdminsCanAddMembers": { "type": "boolean" },
+        "inviteCode": { "type": "string" },
+        "inviteEnabled": { "type": "boolean" },
         "pinnedMessageId": { "type": "string" },
         "blockedBy": { "type": "array", "description": "UIDs currently blocking chat." },
         "lastMessageCipher": { "type": "string", "description": "E2EE encrypted last message preview." },
-        "lastMessageType": { "type": "string", "enum": ["", "TEXT", "IMAGE", "AUDIO"] },
+        "lastMessageType": { "type": "string", "enum": ["", "TEXT", "IMAGE", "AUDIO", "POLL", "SYSTEM"] },
         "lastMessageSenderId": { "type": "string" },
         "lastMessageTimeMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -65,7 +75,7 @@
     },
     "RoomMember": {
       "title": "RoomMember",
-      "description": "Member profile, public E2EE key, live presence, and read receipt state inside a room.",
+      "description": "Member profile, role, E2EE keys (pairwise or wrapped group key), live presence, and read receipts.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -73,6 +83,8 @@
         "phoneLabel": { "type": "string" },
         "avatarBase64": { "type": "string" },
         "e2eePublicKey": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "MEMBER"] },
+        "encryptedGroupKey": { "type": "string", "description": "ECDH-wrapped group AES-256 key envelope for this member." },
         "online": { "type": "boolean" },
         "typing": { "type": "boolean" },
         "lastSeenMs": { "type": "integer" },
@@ -90,18 +102,20 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "End-to-end encrypted text, photo, or voice message inside a 1-to-1 room.",
+      "description": "End-to-end encrypted text, photo, voice, poll, or system event message inside a DM or group room.",
       "type": "object",
       "properties": {
         "authorUid": { "type": "string" },
         "senderId": { "type": "string" },
         "memberUids": { "type": "array" },
-        "type": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO"] },
-        "text": { "type": "string", "description": "E2EE ciphertext for message text or caption." },
+        "type": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO", "POLL", "SYSTEM"] },
+        "text": { "type": "string", "description": "E2EE ciphertext for message text, caption, poll definition, or system text." },
         "mediaPayload": { "type": "string", "description": "E2EE ciphertext for photo, voice note, or link preview JSON." },
         "mediaDurationMs": { "type": "integer" },
         "replyToId": { "type": "string" },
         "reactions": { "type": "object" },
+        "pollVotes": { "type": "object", "description": "Per-UID serialized option indices for group polls." },
+        "pollClosed": { "type": "boolean" },
         "starredBy": { "type": "array" },
         "hiddenFor": { "type": "array" },
         "deleted": { "type": "boolean" },
@@ -116,15 +130,41 @@
         "deleted", "edited", "clientTimeMs", "createdAt", "updatedAt"
       ]
     },
-    "CallSession": {
-      "title": "CallSession",
-      "description": "Real-time audio/video call signaling state between two paired users using Agora RTC.",
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Exact-code invite lookup document allowing signed-in users with a valid invite code to preview and join a group.",
       "type": "object",
       "properties": {
-        "roomId": { "type": "string", "description": "Associated 1-to-1 chat room ID." },
+        "inviteCode": { "type": "string" },
+        "roomId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "groupDescription": { "type": "string" },
+        "groupAvatarBase64": { "type": "string" },
+        "memberCount": { "type": "integer" },
+        "inviteWrappedKey": { "type": "string", "description": "Group key wrapped with HKDF(inviteCode, roomId) for immediate E2EE join." },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "inviteCode", "roomId", "creatorId", "groupName", "groupDescription",
+        "groupAvatarBase64", "memberCount", "inviteWrappedKey", "enabled",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time 1-to-1 or multi-participant group audio/video call signaling state using Agora RTC.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "description": "Associated chat room ID." },
         "callerId": { "type": "string", "description": "UID of the user initiating the call." },
-        "calleeId": { "type": "string", "description": "UID of the user receiving the call." },
-        "memberUids": { "type": "array", "description": "Sorted pair of caller and callee UIDs matching room members." },
+        "calleeId": { "type": "string", "description": "Recipient UID for DM calls or 'GROUP' for group calls." },
+        "callScope": { "type": "string", "enum": ["DM", "GROUP"] },
+        "groupName": { "type": "string" },
+        "memberUids": { "type": "array", "description": "Participant UIDs matching room members." },
+        "activeParticipantUids": { "type": "array", "description": "UIDs currently active in the group call." },
         "callerName": { "type": "string" },
         "callerAvatarBase64": { "type": "string" },
         "calleeName": { "type": "string" },
@@ -159,19 +199,23 @@
     },
     "/rooms/{roomId}": {
       "schema": "ChatRoom",
-      "description": "Direct 1-to-1 encrypted chat room."
+      "description": "1-to-1 DM or WhatsApp-style encrypted group chat room."
     },
     "/rooms/{roomId}/members/{memberId}": {
       "schema": "RoomMember",
-      "description": "Presence, profile, E2EE key, and read receipts for each room member."
+      "description": "Presence, role, E2EE keys, and read receipts for each room member."
     },
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": "ChatMessage",
-      "description": "E2EE encrypted messages scoped to the room's paired member UIDs."
+      "description": "E2EE encrypted messages, polls, and system events scoped to room members."
+    },
+    "/groupInvites/{inviteCode}": {
+      "schema": "GroupInvite",
+      "description": "Exact-code lookup record for joining groups via shareable invite code."
     },
     "/calls/{callId}": {
       "schema": "CallSession",
-      "description": "Real-time audio and video call signaling documents for paired participants."
+      "description": "Real-time 1-to-1 and group audio/video call signaling documents."
     }
   }
 }

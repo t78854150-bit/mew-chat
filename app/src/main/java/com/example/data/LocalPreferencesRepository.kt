@@ -34,6 +34,7 @@ data class LocalSettings(
     val cachedRoomId: String = "",
     val lastNotifiedClientMs: Long = 0L,
     val savedPhotoKeys: Set<String> = emptySet(),
+    val mutedRoomIds: Set<String> = emptySet(),
     val fcmToken: String = ""
 )
 
@@ -56,6 +57,7 @@ class LocalPreferencesRepository(private val context: Context) {
         val CACHED_ROOM_ID = stringPreferencesKey("cached_room_id")
         val LAST_NOTIFIED_CLIENT_MS = longPreferencesKey("last_notified_client_ms")
         val SAVED_PHOTO_KEYS = stringSetPreferencesKey("saved_photo_keys")
+        val MUTED_ROOM_IDS = stringSetPreferencesKey("muted_room_ids")
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
         val CACHED_ACCOUNT_JSON = stringPreferencesKey("cached_account_json")
         val KNOWN_CONTACTS_JSON = stringPreferencesKey("known_contacts_json")
@@ -78,6 +80,7 @@ class LocalPreferencesRepository(private val context: Context) {
             cachedRoomId = prefs[Keys.CACHED_ROOM_ID].orEmpty(),
             lastNotifiedClientMs = prefs[Keys.LAST_NOTIFIED_CLIENT_MS] ?: 0L,
             savedPhotoKeys = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet(),
+            mutedRoomIds = prefs[Keys.MUTED_ROOM_IDS] ?: emptySet(),
             fcmToken = prefs[Keys.FCM_TOKEN].orEmpty()
         )
     }
@@ -172,6 +175,18 @@ class LocalPreferencesRepository(private val context: Context) {
         dataStore.edit { prefs ->
             val existing = prefs[Keys.SAVED_PHOTO_KEYS] ?: emptySet()
             prefs[Keys.SAVED_PHOTO_KEYS] = (existing + photoKey).take(500).toSet()
+        }
+    }
+
+    suspend fun setRoomMuted(roomId: String, muted: Boolean) {
+        if (roomId.isBlank()) return
+        dataStore.edit { prefs ->
+            val existing = prefs[Keys.MUTED_ROOM_IDS] ?: emptySet()
+            prefs[Keys.MUTED_ROOM_IDS] = if (muted) {
+                (existing + roomId).take(120).toSet()
+            } else {
+                existing - roomId
+            }
         }
     }
 

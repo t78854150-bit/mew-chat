@@ -164,7 +164,8 @@ class MewListenerService : Service() {
 
                     val updatedRooms = rooms.filter { room ->
                         val prevSeen = lastRoomTimestamp[room.id] ?: 0L
-                        room.lastMessageTimeMs > settings.lastNotifiedClientMs &&
+                        room.id !in settings.mutedRoomIds &&
+                            room.lastMessageTimeMs > settings.lastNotifiedClientMs &&
                             room.lastMessageTimeMs > prevSeen &&
                             room.lastMessageSenderId.isNotBlank() &&
                             room.lastMessageSenderId != uid
@@ -177,17 +178,15 @@ class MewListenerService : Service() {
                     }
 
                     updatedRooms.forEach { room ->
-                        val partnerUid = room.memberUids.firstOrNull { it != uid } ?: return@forEach
-                        val partner = chatRepo.fetchMemberOnce(room.id, partnerUid) ?: return@forEach
-                        val me = chatRepo.fetchMemberOnce(room.id, uid)
-                        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(applicationContext, uid)
-                        val roomKey = if (myIdentity != null && partner.e2eePublicKey.isNotBlank()) {
-                            E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, room.id)
-                        } else null
+                        val members = chatRepo.fetchRoomMembersOnce(room.id)
+                        val membersMap = members.associateBy { it.userId }
+                        val me = membersMap[uid]
+                        val partner = members.firstOrNull { it.userId != uid }
+                        val roomKey = chatRepo.resolveRoomKey(room, members, uid)
 
                         val rawMessages = chatRepo.fetchRecentMessagesOnce(room.id, uid)
                         val unseen = rawMessages.filter { msg ->
-                            msg.senderId == partnerUid &&
+                            msg.senderId != uid &&
                                 !msg.deleted &&
                                 uid !in msg.hiddenFor &&
                                 msg.clientTimeMs > settings.lastNotifiedClientMs
@@ -196,7 +195,7 @@ class MewListenerService : Service() {
                             val decMedia = when (msg.resolvedType()) {
                                 MessageType.IMAGE, MessageType.AUDIO ->
                                     E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, room.id)
-                                MessageType.TEXT -> ""
+                                MessageType.TEXT, MessageType.POLL, MessageType.SYSTEM -> ""
                             }
                             msg.copy(text = decText, mediaPayload = decMedia)
                         }
@@ -208,10 +207,13 @@ class MewListenerService : Service() {
                                     context = applicationContext,
                                     roomId = room.id,
                                     myName = me?.displayName ?: "Me",
-                                    partnerName = partner.displayName.ifBlank { partner.phoneLabel.ifBlank { "Friend" } },
-                                    partnerAvatarBase64 = partner.avatarBase64,
+                                    partnerName = partner?.displayName?.ifBlank { partner.phoneLabel.ifBlank { "Friend" } } ?: "Friend",
+                                    partnerAvatarBase64 = if (room.isGroupRoom()) room.groupAvatarBase64 else partner?.avatarBase64.orEmpty(),
                                     messages = unseen,
-                                    discreet = settings.discreetNotifications
+                                    discreet = settings.discreetNotifications,
+                                    isGroup = room.isGroupRoom(),
+                                    groupTitle = room.groupName.ifBlank { "Group Chat" },
+                                    senderMembers = membersMap
                                 )
                             } else {
                                 NotificationHelper.markDispatchedUpTo(maxTs)
@@ -256,7 +258,7 @@ class MewListenerService : Service() {
                     }
 
                     val liveIncoming = snapshot.calls.firstOrNull { call ->
-                        call.calleeId == uid &&
+                        (call.calleeId == uid || (call.isGroupCall() && call.callerId != uid && uid in call.memberUids)) &&
                             call.resolvedStatus() == CallStatus.RINGING &&
                             (now - call.startedClientMs) < 75_000L &&
                             call.id !in handledIncomingCallIds
@@ -271,11 +273,16 @@ class MewListenerService : Service() {
                     if (!AppVisibilityTracker.isAppForeground && settings.notificationsEnabled) {
                         handledIncomingCallIds.add(liveIncoming.id)
                         activeRingingCallIds.add(liveIncoming.id)
+                        val displayCaller = if (liveIncoming.isGroupCall()) {
+                            "${liveIncoming.groupName.ifBlank { "Group" }} (${liveIncoming.callerName})"
+                        } else {
+                            liveIncoming.callerName
+                        }
                         IncomingCallService.startRinging(
                             context = applicationContext,
                             callId = liveIncoming.id,
                             roomId = liveIncoming.roomId,
-                            callerName = liveIncoming.callerName,
+                            callerName = displayCaller,
                             callType = liveIncoming.resolvedType()
                         )
                     }

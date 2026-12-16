@@ -18,6 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "AgoraCallEngine"
 
+data class RemoteParticipantState(
+    val uid: Int,
+    val videoActive: Boolean = false,
+    val audioMuted: Boolean = false,
+    val speaking: Boolean = false
+)
+
 class AgoraCallEngine(private val appContext: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -42,6 +49,9 @@ class AgoraCallEngine(private val appContext: Context) {
     private val _remoteSpeaking = MutableStateFlow(false)
     val remoteSpeaking: StateFlow<Boolean> = _remoteSpeaking.asStateFlow()
 
+    private val _remoteParticipants = MutableStateFlow<Map<Int, RemoteParticipantState>>(emptyMap())
+    val remoteParticipants: StateFlow<Map<Int, RemoteParticipantState>> = _remoteParticipants.asStateFlow()
+
     private val _engineError = MutableStateFlow<String?>(null)
     val engineError: StateFlow<String?> = _engineError.asStateFlow()
 
@@ -55,22 +65,35 @@ class AgoraCallEngine(private val appContext: Context) {
 
         override fun onUserJoined(uid: Int, elapsed: Int) {
             mainHandler.post {
-                _remoteUid.value = uid
+                val cur = _remoteParticipants.value
+                if (!cur.containsKey(uid)) {
+                    _remoteParticipants.value = cur + (uid to RemoteParticipantState(uid = uid))
+                }
+                if (_remoteUid.value == null) {
+                    _remoteUid.value = uid
+                }
             }
         }
 
         override fun onUserOffline(uid: Int, reason: Int) {
             mainHandler.post {
+                val nextMap = _remoteParticipants.value - uid
+                _remoteParticipants.value = nextMap
                 if (_remoteUid.value == uid) {
-                    _remoteUid.value = null
-                    _remoteVideoActive.value = false
-                    _remoteSpeaking.value = false
+                    val fallback = nextMap.values.firstOrNull()
+                    _remoteUid.value = fallback?.uid
+                    _remoteVideoActive.value = fallback?.videoActive == true
+                    _remoteSpeaking.value = fallback?.speaking == true
+                    _remoteAudioMuted.value = fallback?.audioMuted == true
                 }
             }
         }
 
         override fun onUserMuteAudio(uid: Int, muted: Boolean) {
             mainHandler.post {
+                val cur = _remoteParticipants.value
+                val existing = cur[uid] ?: RemoteParticipantState(uid = uid)
+                _remoteParticipants.value = cur + (uid to existing.copy(audioMuted = muted))
                 if (_remoteUid.value == uid || _remoteUid.value == null) {
                     _remoteAudioMuted.value = muted
                 }
@@ -84,10 +107,15 @@ class AgoraCallEngine(private val appContext: Context) {
             elapsed: Int
         ) {
             mainHandler.post {
-                _remoteUid.value = uid
-                _remoteVideoActive.value =
-                    state == Constants.REMOTE_VIDEO_STATE_STARTING ||
-                        state == Constants.REMOTE_VIDEO_STATE_DECODING
+                val videoOn = state == Constants.REMOTE_VIDEO_STATE_STARTING ||
+                    state == Constants.REMOTE_VIDEO_STATE_DECODING
+                val cur = _remoteParticipants.value
+                val existing = cur[uid] ?: RemoteParticipantState(uid = uid)
+                _remoteParticipants.value = cur + (uid to existing.copy(videoActive = videoOn))
+                if (_remoteUid.value == null || _remoteUid.value == uid) {
+                    _remoteUid.value = uid
+                    _remoteVideoActive.value = videoOn
+                }
             }
         }
 
@@ -98,7 +126,14 @@ class AgoraCallEngine(private val appContext: Context) {
             mainHandler.post {
                 val list = speakers.orEmpty()
                 _localSpeaking.value = list.any { it.uid == 0 && it.volume > 18 }
-                _remoteSpeaking.value = list.any { it.uid != 0 && it.volume > 18 }
+                val activeRemoteUids = list.filter { it.uid != 0 && it.volume > 18 }.map { it.uid }.toSet()
+                _remoteSpeaking.value = activeRemoteUids.isNotEmpty()
+                val cur = _remoteParticipants.value
+                if (cur.isNotEmpty()) {
+                    _remoteParticipants.value = cur.mapValues { (uid, st) ->
+                        st.copy(speaking = uid in activeRemoteUids)
+                    }
+                }
             }
         }
 
@@ -136,6 +171,7 @@ class AgoraCallEngine(private val appContext: Context) {
         _remoteAudioMuted.value = false
         _localSpeaking.value = false
         _remoteSpeaking.value = false
+        _remoteParticipants.value = emptyMap()
         _engineError.value = null
 
         return runCatching {
@@ -250,6 +286,7 @@ class AgoraCallEngine(private val appContext: Context) {
         _remoteAudioMuted.value = false
         _localSpeaking.value = false
         _remoteSpeaking.value = false
+        _remoteParticipants.value = emptyMap()
         if (engine != null) {
             runCatching { engine.stopPreview() }
             runCatching { engine.leaveChannel() }

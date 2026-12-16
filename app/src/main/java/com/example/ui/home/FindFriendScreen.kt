@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -28,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Phone
@@ -39,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -67,7 +69,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.NetworkMonitor
 import com.example.data.PhoneDirectoryEntry
 import com.example.data.UiState
+import com.example.data.phoneToPhoneKey
 import com.example.ui.chat.MemberAvatar
+import com.example.ui.group.JoinGroupInviteDialog
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.str
 
@@ -87,7 +91,8 @@ fun FindFriendScreen(
     viewModel: ChatsListViewModel,
     initialPhone: String = "",
     onBack: () -> Unit,
-    onChatOpened: (String) -> Unit
+    onChatOpened: (String) -> Unit,
+    onOpenCreateGroup: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isOnline by NetworkMonitor.observeIsOnline(context).collectAsStateWithLifecycle()
@@ -96,12 +101,13 @@ fun FindFriendScreen(
     val chatItemsState by viewModel.chatItemsState.collectAsStateWithLifecycle()
     val knownContacts by viewModel.knownContactsFlow.collectAsStateWithLifecycle()
     var phoneInput by remember(initialPhone) { mutableStateOf(initialPhone) }
+    var showJoinInviteDialog by remember { mutableStateOf(false) }
 
     val connectedChats = (chatItemsState as? UiState.Success)?.data.orEmpty()
     val allDirectoryUsers = remember(connectedChats, knownContacts, viewModel.currentUserId, phoneInput) {
         val byUid = linkedMapOf<String, DirectoryUserDisplay>()
         connectedChats.forEach { item ->
-            if (item.partnerUid.isNotBlank() && item.partnerUid != viewModel.currentUserId) {
+            if (!item.isGroup && item.partnerUid.isNotBlank() && item.partnerUid != viewModel.currentUserId) {
                 byUid[item.partnerUid] = DirectoryUserDisplay(
                     uid = item.partnerUid,
                     name = item.partnerName.ifBlank { item.partnerPhone.ifBlank { "Mew Friend" } },
@@ -111,6 +117,32 @@ fun FindFriendScreen(
                     roomId = item.room.id,
                     entry = null
                 )
+            } else if (item.isGroup) {
+                item.members.forEach { member ->
+                    if (member.userId.isNotBlank() &&
+                        member.userId != viewModel.currentUserId &&
+                        member.e2eePublicKey.isNotBlank() &&
+                        !byUid.containsKey(member.userId)
+                    ) {
+                        byUid[member.userId] = DirectoryUserDisplay(
+                            uid = member.userId,
+                            name = member.displayName.ifBlank { member.phoneLabel.ifBlank { "Mew Friend" } },
+                            phone = member.phoneLabel,
+                            avatarBase64 = member.avatarBase64,
+                            online = member.online,
+                            roomId = null,
+                            entry = PhoneDirectoryEntry(
+                                id = phoneToPhoneKey(member.phoneLabel),
+                                userId = member.userId,
+                                phoneKey = phoneToPhoneKey(member.phoneLabel),
+                                phoneNumber = member.phoneLabel,
+                                displayName = member.displayName,
+                                avatarBase64 = member.avatarBase64,
+                                e2eePublicKey = member.e2eePublicKey
+                            )
+                        )
+                    }
+                }
             }
         }
         knownContacts.forEach { entry ->
@@ -151,14 +183,19 @@ fun FindFriendScreen(
     }
 
     BackHandler {
-        viewModel.clearPhoneSearch()
-        onBack()
+        if (showJoinInviteDialog) {
+            viewModel.clearInviteLookup()
+            showJoinInviteDialog = false
+        } else {
+            viewModel.clearPhoneSearch()
+            onBack()
+        }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(str("Find Friend", "বন্ধু খুঁজুন")) },
+                title = { Text(str("New Chat & Groups", "নতুন চ্যাট ও গ্রুপ")) },
                 navigationIcon = {
                     IconButton(
                         onClick = {
@@ -217,6 +254,38 @@ fun FindFriendScreen(
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
                             }
+                        }
+                    }
+                }
+
+                item(key = "group_quick_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenCreateGroup,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("find_friend_new_group_button")
+                        ) {
+                            Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(str("New Group", "নতুন গ্রুপ"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { showJoinInviteDialog = true },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("find_friend_join_group_button")
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(str("Join by Code", "কোডে যোগ দিন"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -604,5 +673,15 @@ fun FindFriendScreen(
             }
         }
     }
-}
 
+    if (showJoinInviteDialog) {
+        JoinGroupInviteDialog(
+            viewModel = viewModel,
+            onDismiss = { showJoinInviteDialog = false },
+            onJoinedGroup = { roomId ->
+                showJoinInviteDialog = false
+                onChatOpened(roomId)
+            }
+        )
+    }
+}

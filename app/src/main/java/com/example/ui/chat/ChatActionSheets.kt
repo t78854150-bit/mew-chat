@@ -72,6 +72,7 @@ private val EMOJI_CATEGORIES = listOf(
 fun EmojiAndActionSheet(
     message: ChatMessage,
     isMine: Boolean,
+    canDeleteForEveryone: Boolean = isMine,
     isPinned: Boolean,
     currentUid: String,
     onDismiss: () -> Unit,
@@ -237,7 +238,7 @@ fun EmojiAndActionSheet(
             SheetActionItem(Icons.Default.Delete, "Delete for me", "sheet_action_hide") {
                 onHideForMe(); onDismiss()
             }
-            if (isMine) {
+            if (canDeleteForEveryone) {
                 SheetActionItem(
                     Icons.Default.DeleteForever,
                     "Delete for everyone",

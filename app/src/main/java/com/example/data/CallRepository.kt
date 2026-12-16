@@ -143,6 +143,134 @@ class CallRepository(
         }
     }
 
+    suspend fun startGroupCall(
+        roomId: String,
+        memberUids: List<String>,
+        callerName: String,
+        callerAvatarBase64: String,
+        groupName: String,
+        groupAvatarBase64: String,
+        callType: CallType
+    ): Result<CallSession> {
+        var path = "calls"
+        return try {
+            val uid = requireUserId()
+            require(roomId.isNotBlank() && memberUids.size in 2..50 && uid in memberUids) {
+                "Group needs at least 2 members to start a call."
+            }
+
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(20)
+            val callId = "call_$suffix"
+            val channelName = "mew_$suffix"
+            val nowMs = System.currentTimeMillis()
+            val cleanCallerName = callerName.trim().ifBlank { "Mew Friend" }.take(30)
+            val cleanGroupName = groupName.trim().ifBlank { "Group Call" }.take(60)
+            val cleanCallerAvatar = callerAvatarBase64.take(235_000)
+            val cleanGroupAvatar = groupAvatarBase64.take(235_000)
+
+            val docRef = db.collection("calls").document(callId)
+            path = docRef.path
+            docRef.set(
+                mapOf(
+                    "roomId" to roomId,
+                    "callerId" to uid,
+                    "calleeId" to "GROUP",
+                    "callScope" to CallScope.GROUP.name,
+                    "groupName" to cleanGroupName,
+                    "memberUids" to memberUids,
+                    "activeParticipantUids" to listOf(uid),
+                    "callerName" to cleanCallerName,
+                    "callerAvatarBase64" to cleanCallerAvatar,
+                    "calleeName" to cleanGroupName,
+                    "calleeAvatarBase64" to cleanGroupAvatar,
+                    "channelName" to channelName,
+                    "callType" to callType.name,
+                    "status" to CallStatus.RINGING.name,
+                    "ringedAtMs" to 0L,
+                    "answeredAtMs" to 0L,
+                    "endedAtMs" to 0L,
+                    "startedClientMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(
+                CallSession(
+                    id = callId,
+                    roomId = roomId,
+                    callerId = uid,
+                    calleeId = "GROUP",
+                    callScope = CallScope.GROUP.name,
+                    groupName = cleanGroupName,
+                    memberUids = memberUids,
+                    activeParticipantUids = listOf(uid),
+                    callerName = cleanCallerName,
+                    callerAvatarBase64 = cleanCallerAvatar,
+                    calleeName = cleanGroupName,
+                    calleeAvatarBase64 = cleanGroupAvatar,
+                    channelName = channelName,
+                    callType = callType.name,
+                    status = CallStatus.RINGING.name,
+                    ringedAtMs = 0L,
+                    startedClientMs = nowMs
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinGroupCall(callId: String, currentParticipants: List<String>): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            val uid = requireUserId()
+            val updated = (currentParticipants + uid).distinct().take(50)
+            db.collection("calls").document(callId)
+                .update(
+                    mapOf(
+                        "status" to CallStatus.ACCEPTED.name,
+                        "answeredAtMs" to System.currentTimeMillis(),
+                        "activeParticipantUids" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveGroupCall(callId: String, currentParticipants: List<String>): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            val uid = requireUserId()
+            val remaining = currentParticipants - uid
+            val nextStatus = if (remaining.isEmpty()) CallStatus.ENDED.name else CallStatus.ACCEPTED.name
+            db.collection("calls").document(callId)
+                .update(
+                    mapOf(
+                        "status" to nextStatus,
+                        "endedAtMs" to if (remaining.isEmpty()) System.currentTimeMillis() else 0L,
+                        "activeParticipantUids" to remaining,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun markCallRinging(callId: String): Result<Unit> {
         val path = "calls/$callId"
         return try {

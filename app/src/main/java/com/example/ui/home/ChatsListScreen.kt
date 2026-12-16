@@ -3,10 +3,12 @@ package com.example.ui.home
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +30,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Refresh
@@ -43,11 +50,14 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -84,15 +94,20 @@ import com.example.data.UiState
 import com.example.ui.chat.MemberAvatar
 import com.example.ui.chat.formatDayLabel
 import com.example.ui.chat.formatMessageTime
+import com.example.ui.group.JoinGroupInviteDialog
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.MewReadTickBlue
 import com.example.ui.theme.str
 
+private enum class ChatsFilterTab { ALL, UNREAD, GROUPS }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatsListScreen(
     viewModel: ChatsListViewModel,
     onOpenChat: (String) -> Unit,
     onOpenFindFriend: (String) -> Unit,
+    onOpenCreateGroup: () -> Unit,
     onOpenOwnProfile: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -107,6 +122,9 @@ fun ChatsListScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showSearchBar by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var showJoinInviteDialog by remember { mutableStateOf(false) }
+    var activeFilter by remember { mutableStateOf(ChatsFilterTab.ALL) }
+    var longPressedItem by remember { mutableStateOf<ChatListItem?>(null) }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage ?: return@LaunchedEffect
@@ -116,6 +134,11 @@ fun ChatsListScreen(
 
     BackHandler {
         when {
+            longPressedItem != null -> longPressedItem = null
+            showJoinInviteDialog -> {
+                viewModel.clearInviteLookup()
+                showJoinInviteDialog = false
+            }
             showExitConfirmDialog -> showExitConfirmDialog = false
             showSearchBar -> {
                 showSearchBar = false
@@ -126,10 +149,18 @@ fun ChatsListScreen(
     }
 
     val allChats = (chatItemsState as? UiState.Success)?.data.orEmpty()
-    val filteredChats = remember(allChats, searchQuery) {
+    val unreadCount = remember(allChats) { allChats.count { it.hasUnread } }
+    val groupCount = remember(allChats) { allChats.count { it.isGroup } }
+
+    val filteredChats = remember(allChats, searchQuery, activeFilter) {
+        val tabFiltered = when (activeFilter) {
+            ChatsFilterTab.ALL -> allChats
+            ChatsFilterTab.UNREAD -> allChats.filter { it.hasUnread }
+            ChatsFilterTab.GROUPS -> allChats.filter { it.isGroup }
+        }
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) allChats
-        else allChats.filter { item ->
+        if (q.isEmpty()) tabFiltered
+        else tabFiltered.filter { item ->
             item.partnerName.lowercase().contains(q) ||
                 item.partnerPhone.lowercase().contains(q) ||
                 item.lastMessagePreview.lowercase().contains(q)
@@ -191,6 +222,18 @@ fun ChatsListScreen(
                             }
                         }
                         IconButton(
+                            onClick = onOpenCreateGroup,
+                            modifier = Modifier.testTag("chats_new_group_button")
+                        ) {
+                            Icon(Icons.Default.GroupAdd, contentDescription = "New Group")
+                        }
+                        IconButton(
+                            onClick = { showJoinInviteDialog = true },
+                            modifier = Modifier.testTag("chats_join_invite_button")
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = "Join Group via Code")
+                        }
+                        IconButton(
                             onClick = {
                                 showSearchBar = !showSearchBar
                                 if (!showSearchBar) viewModel.onSearchQueryChanged("")
@@ -214,7 +257,7 @@ fun ChatsListScreen(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = viewModel::onSearchQueryChanged,
-                            placeholder = { Text(str("Search name or phone number…", "নাম বা ফোন নম্বর দিয়ে খুঁজুন…")) },
+                            placeholder = { Text(str("Search chat, group, or number…", "চ্যাট, গ্রুপ বা নম্বর খুঁজুন…")) },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
@@ -230,6 +273,46 @@ fun ChatsListScreen(
                                 .padding(horizontal = 14.dp)
                                 .padding(bottom = 10.dp)
                                 .testTag("chats_search_input")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = activeFilter == ChatsFilterTab.ALL,
+                            onClick = { activeFilter = ChatsFilterTab.ALL },
+                            label = { Text(str("All", "সব")) },
+                            modifier = Modifier.testTag("chats_filter_all")
+                        )
+                        FilterChip(
+                            selected = activeFilter == ChatsFilterTab.UNREAD,
+                            onClick = { activeFilter = ChatsFilterTab.UNREAD },
+                            label = {
+                                Text(
+                                    if (unreadCount > 0) "${str("Unread", "অপঠিত")} ($unreadCount)"
+                                    else str("Unread", "অপঠিত")
+                                )
+                            },
+                            modifier = Modifier.testTag("chats_filter_unread")
+                        )
+                        FilterChip(
+                            selected = activeFilter == ChatsFilterTab.GROUPS,
+                            onClick = { activeFilter = ChatsFilterTab.GROUPS },
+                            label = {
+                                Text(
+                                    if (groupCount > 0) "${str("Groups", "গ্রুপ")} ($groupCount)"
+                                    else str("Groups", "গ্রুপ")
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("chats_filter_groups")
                         )
                     }
                 }
@@ -329,7 +412,7 @@ fun ChatsListScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = str("Tap a friend to send shared link", "লিঙ্ক পাঠাতে বন্ধুর চ্যাটে ট্যাপ করুন"),
+                                    text = str("Tap a chat or group to send shared text", "পাঠাতে কোনো চ্যাট বা গ্রুপে ট্যাপ করুন"),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -438,43 +521,62 @@ fun ChatsListScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.PersonSearch,
+                                            imageVector = if (activeFilter == ChatsFilterTab.GROUPS) Icons.Default.Groups else Icons.Default.PersonSearch,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(38.dp)
                                         )
                                     }
                                     Text(
-                                        text = if (searchQuery.isNotBlank()) {
-                                            str("No matching chats", "কোনো চ্যাট পাওয়া যায়নি")
-                                        } else {
-                                            str("Start an encrypted chat", "সুরক্ষিত চ্যাট শুরু করুন")
+                                        text = when {
+                                            searchQuery.isNotBlank() -> str("No matching chats", "কোনো চ্যাট পাওয়া যায়নি")
+                                            activeFilter == ChatsFilterTab.GROUPS -> str("No groups yet", "এখনও কোনো গ্রুপ নেই")
+                                            activeFilter == ChatsFilterTab.UNREAD -> str("All caught up!", "সব মেসেজ পড়া হয়েছে!")
+                                            else -> str("Start an encrypted chat", "সুরক্ষিত চ্যাট শুরু করুন")
                                         },
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
                                     )
-                                    if (searchQuery.isNotBlank()) {
-                                        Text(
-                                            text = str(
-                                                "Tap below to search this number in Mew Chat.",
-                                                "এই নম্বরে বন্ধু খুঁজতে নিচে ট্যাপ করুন।"
-                                            ),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                    Button(
-                                        onClick = { onOpenFindFriend(if (looksLikePhoneQuery) searchQuery.trim() else "") },
-                                        shape = CircleShape,
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("chats_empty_find_friend_button")
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(str("Find Friend by Number", "নম্বর দিয়ে বন্ধু খুঁজুন"), fontWeight = FontWeight.SemiBold)
+                                        if (activeFilter == ChatsFilterTab.GROUPS) {
+                                            Button(
+                                                onClick = onOpenCreateGroup,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("chats_empty_create_group_button")
+                                            ) {
+                                                Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(str("Create Group", "গ্রুপ খুলুন"))
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showJoinInviteDialog = true },
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("chats_empty_join_group_button")
+                                            ) {
+                                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(str("Join Code", "কোড দিন"))
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = { onOpenFindFriend(if (looksLikePhoneQuery) searchQuery.trim() else "") },
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("chats_empty_find_friend_button")
+                                            ) {
+                                                Icon(Icons.Default.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(str("Find Friend by Number", "নম্বর দিয়ে বন্ধু খুঁজুন"), fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -486,7 +588,8 @@ fun ChatsListScreen(
                                 items(filteredChats, key = { it.room.id }) { item ->
                                     ChatSummaryRow(
                                         item = item,
-                                        onClick = { onOpenChat(item.room.id) }
+                                        onClick = { onOpenChat(item.room.id) },
+                                        onLongClick = { longPressedItem = item }
                                     )
                                     HorizontalDivider(
                                         modifier = Modifier.padding(start = 82.dp, end = 16.dp),
@@ -499,6 +602,70 @@ fun ChatsListScreen(
                 }
             }
         }
+    }
+
+    val sheetItem = longPressedItem
+    if (sheetItem != null) {
+        ModalBottomSheet(
+            onDismissRequest = { longPressedItem = null }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = sheetItem.partnerName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            viewModel.toggleRoomMuted(sheetItem.room.id, sheetItem.isMuted)
+                            longPressedItem = null
+                        }
+                        .testTag("chat_row_sheet_mute_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (sheetItem.isMuted) Icons.AutoMirrored.Filled.VolumeUp
+                            else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (sheetItem.isMuted) {
+                                str("Unmute notifications", "নোটিফিকেশন মিউট বন্ধ করুন")
+                            } else {
+                                str("Mute notifications", "নোটিফিকেশন মিউট করুন")
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showJoinInviteDialog) {
+        JoinGroupInviteDialog(
+            viewModel = viewModel,
+            onDismiss = { showJoinInviteDialog = false },
+            onJoinedGroup = { roomId ->
+                showJoinInviteDialog = false
+                onOpenChat(roomId)
+            }
+        )
     }
 
     if (showExitConfirmDialog) {
@@ -611,25 +778,64 @@ fun ChatsListScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatSummaryRow(
     item: ChatListItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("chat_list_item_${item.room.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MemberAvatar(
-            name = item.partnerName,
-            avatarBase64 = item.partnerAvatarBase64,
-            sizeDp = 54,
-            onlineDot = item.partnerOnline
-        )
+        Box(modifier = Modifier.size(54.dp)) {
+            if (item.isGroup && item.partnerAvatarBase64.isBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Groups,
+                        contentDescription = item.partnerName,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            } else {
+                MemberAvatar(
+                    name = item.partnerName,
+                    avatarBase64 = item.partnerAvatarBase64,
+                    sizeDp = 54,
+                    onlineDot = item.partnerOnline
+                )
+            }
+            if (item.isGroup) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                ) {
+                    Text(
+                        text = "${item.memberCount}",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Column(
             modifier = Modifier.weight(1f),
@@ -646,7 +852,9 @@ private fun ChatSummaryRow(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
                 if (item.lastMessageTimeMs > 0L) {
                     val day = formatDayLabel(item.lastMessageTimeMs)
@@ -670,7 +878,9 @@ private fun ChatSummaryRow(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -697,8 +907,16 @@ private fun ChatSummaryRow(
                             )
                         }
                     }
+                    val typingText = when {
+                        !item.partnerTyping -> ""
+                        item.isGroup && item.typingNames.size == 1 ->
+                            "${item.typingNames.first().substringBefore(' ')} ${str("typing…", "টাইপ করছে…")}"
+                        item.isGroup && item.typingNames.size > 1 ->
+                            "${item.typingNames.size} ${str("typing…", "জন টাইপ করছে…")}"
+                        else -> str("typing…", "টাইপ করছে…")
+                    }
                     Text(
-                        text = if (item.partnerTyping) str("typing…", "টাইপ করছে…") else item.lastMessagePreview,
+                        text = if (item.partnerTyping) typingText else "${item.lastSenderPrefix}${item.lastMessagePreview}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = when {
                             item.partnerTyping -> MewOnlineGreen
@@ -711,19 +929,32 @@ private fun ChatSummaryRow(
                     )
                 }
 
-                if (item.hasUnread) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MewOnlineGreen,
-                        modifier = Modifier.size(20.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "1",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (item.isMuted) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Muted",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (item.hasUnread) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (item.isMuted) MaterialTheme.colorScheme.onSurfaceVariant else MewOnlineGreen,
+                            modifier = Modifier.size(20.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "1",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

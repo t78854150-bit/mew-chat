@@ -21,4 +21,10 @@
     <string name="call_accept">Accept</string>
     <string name="call_decline">Decline</string>
     <string name="call_end">End Call</string>
+    <string name="new_group">New Group</string>
+    <string name="join_group_invite">Join via Invite Code</string>
+    <string name="group_info">Group Info</string>
+    <string name="group_poll">Poll</string>
+    <string name="mute_notifications">Mute Notifications</string>
+    <string name="unmute_notifications">Unmute Notifications</string>
 </resources>

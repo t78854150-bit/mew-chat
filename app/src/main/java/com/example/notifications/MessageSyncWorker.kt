@@ -33,23 +33,21 @@ class MessageSyncWorker(
 
         val chatRepo = ChatRepository(applicationContext)
         val rooms = chatRepo.fetchUserRoomsOnce(uid)
-        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(applicationContext, uid)
         var maxDispatchedTs = settings.lastNotifiedClientMs
 
         for (room in rooms) {
+            if (room.id in settings.mutedRoomIds) continue
             if (room.lastMessageTimeMs <= settings.lastNotifiedClientMs) continue
             if (room.lastMessageSenderId == uid) continue
-            val partnerUid = room.memberUids.firstOrNull { it != uid } ?: continue
-            val partner = chatRepo.fetchMemberOnce(room.id, partnerUid) ?: continue
-            val me = chatRepo.fetchMemberOnce(room.id, uid)
-
-            val roomKey = if (myIdentity != null && partner.e2eePublicKey.isNotBlank()) {
-                E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, room.id)
-            } else null
+            val members = chatRepo.fetchRoomMembersOnce(room.id)
+            val membersMap = members.associateBy { it.userId }
+            val partner = members.firstOrNull { it.userId != uid }
+            val me = membersMap[uid]
+            val roomKey = chatRepo.resolveRoomKey(room, members, uid)
 
             val messages = chatRepo.fetchRecentMessagesOnce(room.id, uid)
             val unseen = messages.filter { msg ->
-                msg.senderId == partnerUid &&
+                msg.senderId != uid &&
                     !msg.deleted &&
                     uid !in msg.hiddenFor &&
                     msg.clientTimeMs > settings.lastNotifiedClientMs
@@ -58,7 +56,7 @@ class MessageSyncWorker(
                 val decMedia = when (msg.resolvedType()) {
                     MessageType.IMAGE, MessageType.AUDIO ->
                         E2eeCryptoManager.decryptMediaBase64(msg.mediaPayload, roomKey, room.id)
-                    MessageType.TEXT -> ""
+                    MessageType.TEXT, MessageType.POLL, MessageType.SYSTEM -> ""
                 }
                 msg.copy(text = decText, mediaPayload = decMedia)
             }
@@ -68,10 +66,13 @@ class MessageSyncWorker(
                     context = applicationContext,
                     roomId = room.id,
                     myName = me?.displayName ?: "Me",
-                    partnerName = partner.displayName.ifBlank { partner.phoneLabel.ifBlank { "Friend" } },
-                    partnerAvatarBase64 = partner.avatarBase64,
+                    partnerName = partner?.displayName?.ifBlank { partner.phoneLabel.ifBlank { "Friend" } } ?: "Friend",
+                    partnerAvatarBase64 = if (room.isGroupRoom()) room.groupAvatarBase64 else partner?.avatarBase64.orEmpty(),
                     messages = unseen,
-                    discreet = settings.discreetNotifications
+                    discreet = settings.discreetNotifications,
+                    isGroup = room.isGroupRoom(),
+                    groupTitle = room.groupName.ifBlank { "Group Chat" },
+                    senderMembers = membersMap
                 )
                 val roomMax = unseen.maxOf { it.clientTimeMs }
                 if (roomMax > maxDispatchedTs) maxDispatchedTs = roomMax

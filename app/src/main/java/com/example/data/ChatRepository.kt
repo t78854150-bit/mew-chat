@@ -119,6 +119,58 @@ class ChatRepository(
                 }
         }
 
+    fun observeRoomMembers(roomId: String, currentUid: String): Flow<List<RoomMember>> =
+        unwrapFirestoreFlow("rooms/$roomId/members", currentUid) {
+            db.collection("rooms").document(roomId)
+                .collection("members")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(RoomMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareByDescending<RoomMember> { it.isAdminRole() }
+                                .thenBy { it.displayName.lowercase() }
+                        )
+                }
+        }
+
+    suspend fun fetchRoomMembersOnce(roomId: String): List<RoomMember> {
+        return try {
+            db.collection("rooms").document(roomId)
+                .collection("members")
+                .get()
+                .await()
+                .toObjects(RoomMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "rooms/$roomId/members")
+            emptyList()
+        }
+    }
+
+    fun resolveRoomKey(
+        room: ChatRoom,
+        members: List<RoomMember>,
+        myUid: String
+    ): SecretKey? {
+        val ctx = appContext ?: return null
+        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(ctx, myUid) ?: return null
+        return if (room.isGroupRoom()) {
+            E2eeCryptoManager.loadCachedGroupKey(ctx, myUid, room.id) ?: run {
+                val myMember = members.firstOrNull { it.userId == myUid } ?: return@run null
+                val wrapped = myMember.encryptedGroupKey
+                if (wrapped.isBlank()) return@run null
+                E2eeCryptoManager.unwrapGroupKeyFromMember(myIdentity, wrapped, room.id)?.also { key ->
+                    E2eeCryptoManager.saveCachedGroupKey(ctx, myUid, room.id, key)
+                }
+            }
+        } else {
+            val partnerPub = members.firstOrNull { it.userId != myUid }?.e2eePublicKey.orEmpty()
+            if (partnerPub.isBlank()) null
+            else E2eeCryptoManager.deriveRoomSecretKey(myUid, myIdentity.privateKey, partnerPub, room.id)
+        }
+    }
+
     fun observeMessages(roomId: String, currentUid: String): Flow<List<ChatMessage>> =
         unwrapFirestoreFlow("rooms/$roomId/messages", currentUid) {
             db.collection("rooms").document(roomId)
@@ -578,9 +630,13 @@ class ChatRepository(
         var path = "rooms/$roomId/messages"
         return try {
             val uid = requireUserId()
-            require(roomId.isNotBlank() && memberUids.size == 2) { "Chat room is not ready." }
+            require(roomId.isNotBlank() && memberUids.isNotEmpty() && memberUids.size <= 50) {
+                "Chat room is not ready."
+            }
             val cleanText = plainText.trim().take(4000)
-            if (type == MessageType.TEXT && cleanText.isEmpty()) {
+            if ((type == MessageType.TEXT || type == MessageType.POLL || type == MessageType.SYSTEM) &&
+                cleanText.isEmpty()
+            ) {
                 return Result.failure(IllegalArgumentException("Message cannot be empty."))
             }
 
@@ -605,6 +661,8 @@ class ChatRepository(
                     else -> "📷 Photo"
                 }
                 MessageType.AUDIO -> "🎤 Voice message"
+                MessageType.POLL -> "📊 ${parsePollPayload(cleanText)?.question?.take(90) ?: "Poll"}"
+                MessageType.SYSTEM -> cleanText.take(120)
             }
             val encryptedSummary = E2eeCryptoManager.encryptText(summaryPlain, roomKey, roomId).take(4000)
 
@@ -622,6 +680,8 @@ class ChatRepository(
                     "mediaDurationMs" to mediaDurationMs.coerceAtLeast(0L),
                     "replyToId" to replyToId.take(128),
                     "reactions" to emptyMap<String, String>(),
+                    "pollVotes" to emptyMap<String, String>(),
+                    "pollClosed" to false,
                     "starredBy" to emptyList<String>(),
                     "hiddenFor" to emptyList<String>(),
                     "deleted" to false,
@@ -643,16 +703,18 @@ class ChatRepository(
             )
 
             val ctx = appContext
-            val recipientUid = memberUids.firstOrNull { it != uid }.orEmpty()
-            if (ctx != null && recipientUid.isNotBlank()) {
+            val recipients = memberUids.filter { it != uid }
+            if (ctx != null && recipients.isNotEmpty() && type != MessageType.SYSTEM) {
                 val cleanSender = senderName.ifBlank { "Mew Friend" }
-                PushTriggerClient.enqueuePendingMessagePush(
-                    context = ctx,
-                    roomId = roomId,
-                    recipientUid = recipientUid,
-                    senderName = cleanSender,
-                    messageKey = docRef.id
-                )
+                recipients.forEach { recipientUid ->
+                    PushTriggerClient.enqueuePendingMessagePush(
+                        context = ctx,
+                        roomId = roomId,
+                        recipientUid = recipientUid,
+                        senderName = cleanSender,
+                        messageKey = "${docRef.id}_$recipientUid"
+                    )
+                }
                 msgTask.addOnSuccessListener {
                     CoroutineScope(Dispatchers.IO).launch {
                         PushTriggerClient.flushPendingMessagePushes(ctx, db)
@@ -665,6 +727,66 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voteInPoll(
+        roomId: String,
+        message: ChatMessage,
+        optionIndex: Int,
+        allowMultiple: Boolean
+    ): Result<Unit> {
+        val path = "rooms/$roomId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            require(!message.pollClosed && !message.deleted) { "This poll is closed." }
+            val currentSelected = message.mySelectedOptions(uid).toMutableSet()
+            val nextSelected = if (allowMultiple) {
+                if (optionIndex in currentSelected) currentSelected - optionIndex else currentSelected + optionIndex
+            } else {
+                if (optionIndex in currentSelected) emptySet() else setOf(optionIndex)
+            }
+            val updatedVotes = message.pollVotes.toMutableMap()
+            if (nextSelected.isEmpty()) {
+                updatedVotes.remove(uid)
+            } else {
+                updatedVotes[uid] = nextSelected.sorted().joinToString(",")
+            }
+            db.collection("rooms").document(roomId)
+                .collection("messages").document(message.id)
+                .update(
+                    mapOf(
+                        "pollVotes" to updatedVotes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun closePoll(roomId: String, messageId: String): Result<Unit> {
+        val path = "rooms/$roomId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("rooms").document(roomId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "pollClosed" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -730,7 +852,7 @@ class ChatRepository(
         val path = "rooms/$roomId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updated = (message.hiddenFor + uid).distinct().take(2)
+            val updated = (message.hiddenFor + uid).distinct().take(50)
             db.collection("rooms").document(roomId)
                 .collection("messages").document(message.id)
                 .update(
@@ -782,7 +904,7 @@ class ChatRepository(
             val updated = if (uid in message.starredBy) {
                 message.starredBy - uid
             } else {
-                (message.starredBy + uid).distinct().take(2)
+                (message.starredBy + uid).distinct().take(50)
             }
             db.collection("rooms").document(roomId)
                 .collection("messages").document(message.id)
@@ -829,7 +951,7 @@ class ChatRepository(
             val nextBlocked = if (uid in currentBlockedBy) {
                 currentBlockedBy - uid
             } else {
-                (currentBlockedBy + uid).distinct().take(2)
+                (currentBlockedBy + uid).distinct().take(50)
             }
             db.collection("rooms").document(roomId)
                 .update(
@@ -1048,6 +1170,836 @@ class ChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, "rooms/$roomId/members/$memberId")
             null
+        }
+    }
+
+    // ---------- WhatsApp-Style Group Management APIs ----------
+
+    suspend fun createGroupRoom(
+        groupName: String,
+        groupDescription: String,
+        groupAvatarBase64: String,
+        selectedMembers: List<PhoneDirectoryEntry>,
+        myAccount: UserAccount,
+        onlyAdminsCanMessage: Boolean = false,
+        onlyAdminsCanEditInfo: Boolean = true,
+        onlyAdminsCanAddMembers: Boolean = true,
+        enableInviteLink: Boolean = true
+    ): Result<String> {
+        var path = "rooms"
+        return try {
+            val myUid = requireUserId()
+            val ctx = appContext ?: error("App context required")
+            val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(ctx, myUid)
+            val cleanName = groupName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Enter a group name." }
+            val cleanDesc = groupDescription.trim().take(500)
+            val cleanAvatar = groupAvatarBase64.take(235_000)
+
+            val uniqueFriends = selectedMembers
+                .filter { it.userId.isNotBlank() && it.userId != myUid }
+                .distinctBy { it.userId }
+                .take(49)
+            require(uniqueFriends.isNotEmpty()) { "Select at least 1 friend to create a group." }
+
+            val roomId = newGroupRoomId()
+            val memberUids = (listOf(myUid) + uniqueFriends.map { it.userId }).distinct().take(50)
+            val adminUids = listOf(myUid)
+            val groupKey = E2eeCryptoManager.generateGroupSecretKey()
+            E2eeCryptoManager.saveCachedGroupKey(ctx, myUid, roomId, groupKey)
+
+            val inviteCode = if (enableInviteLink) generateInviteCode() else ""
+            val nowMs = System.currentTimeMillis()
+            val creatorDisplay = myAccount.displayName.ifBlank { "Mew Friend" }
+            val initText = "$creatorDisplay created group \"$cleanName\""
+            val initCipher = E2eeCryptoManager.encryptText(initText, groupKey, roomId).take(4000)
+
+            val roomRef = db.collection("rooms").document(roomId)
+            path = roomRef.path
+            roomRef.set(
+                mapOf(
+                    "creatorId" to myUid,
+                    "roomType" to RoomType.GROUP.name,
+                    "groupName" to cleanName,
+                    "groupDescription" to cleanDesc,
+                    "groupAvatarBase64" to cleanAvatar,
+                    "memberUids" to memberUids,
+                    "adminUids" to adminUids,
+                    "onlyAdminsCanMessage" to onlyAdminsCanMessage,
+                    "onlyAdminsCanEditInfo" to onlyAdminsCanEditInfo,
+                    "onlyAdminsCanAddMembers" to onlyAdminsCanAddMembers,
+                    "inviteCode" to inviteCode,
+                    "inviteEnabled" to enableInviteLink,
+                    "pinnedMessageId" to "",
+                    "blockedBy" to emptyList<String>(),
+                    "lastMessageCipher" to initCipher,
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to myUid,
+                    "lastMessageTimeMs" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val myWrapped = E2eeCryptoManager.wrapGroupKeyForMember(
+                myIdentity = myIdentity,
+                recipientPublicKeyB64 = myIdentity.publicKeyB64,
+                groupKey = groupKey,
+                roomId = roomId
+            )
+            writeGroupMemberDoc(
+                roomId = roomId,
+                targetUid = myUid,
+                displayName = creatorDisplay,
+                phoneLabel = myAccount.phoneNumber,
+                avatarBase64 = myAccount.avatarBase64,
+                e2eePublicKey = myIdentity.publicKeyB64,
+                role = MemberRole.ADMIN,
+                encryptedGroupKey = myWrapped,
+                markOnline = true
+            )
+
+            uniqueFriends.forEach { friend ->
+                val friendWrapped = E2eeCryptoManager.wrapGroupKeyForMember(
+                    myIdentity = myIdentity,
+                    recipientPublicKeyB64 = friend.e2eePublicKey,
+                    groupKey = groupKey,
+                    roomId = roomId
+                )
+                writeGroupMemberDoc(
+                    roomId = roomId,
+                    targetUid = friend.userId,
+                    displayName = friend.displayName.ifBlank { friend.phoneNumber },
+                    phoneLabel = friend.phoneNumber,
+                    avatarBase64 = friend.avatarBase64,
+                    e2eePublicKey = friend.e2eePublicKey,
+                    role = MemberRole.MEMBER,
+                    encryptedGroupKey = friendWrapped,
+                    markOnline = false
+                )
+                runCatching { prefsRepo?.saveKnownContact(friend) }
+            }
+
+            if (enableInviteLink && inviteCode.isNotBlank()) {
+                val inviteWrapped = E2eeCryptoManager.wrapGroupKeyForInviteCode(inviteCode, groupKey, roomId)
+                db.collection("groupInvites").document(inviteCode).set(
+                    mapOf(
+                        "inviteCode" to inviteCode,
+                        "roomId" to roomId,
+                        "creatorId" to myUid,
+                        "groupName" to cleanName,
+                        "groupDescription" to cleanDesc,
+                        "groupAvatarBase64" to cleanAvatar,
+                        "memberCount" to memberUids.size,
+                        "inviteWrappedKey" to inviteWrapped,
+                        "enabled" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            postGroupSystemMessage(
+                roomId = roomId,
+                memberUids = memberUids,
+                roomKey = groupKey,
+                text = initText,
+                updateRoomPreview = false
+            )
+
+            Result.success(roomId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addGroupMembers(
+        room: ChatRoom,
+        newFriends: List<PhoneDirectoryEntry>,
+        existingMembers: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Int> {
+        var path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            val ctx = appContext ?: error("App context required")
+            val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(ctx, myUid)
+            val groupKey = resolveRoomKey(room, existingMembers, myUid)
+                ?: error("Group encryption key is unavailable on this device.")
+
+            val toAdd = newFriends
+                .filter { it.userId.isNotBlank() && it.userId !in room.memberUids }
+                .distinctBy { it.userId }
+            if (toAdd.isEmpty()) return Result.success(0)
+
+            val updatedMembers = (room.memberUids + toAdd.map { it.userId }).distinct().take(50)
+            require(updatedMembers.size > room.memberUids.size) { "Group member limit (50) reached." }
+
+            val actor = myAccount.displayName.ifBlank { "Member" }
+            val addedNames = toAdd.joinToString(", ") { it.displayName.ifBlank { it.phoneNumber } }
+            val sysText = "$actor added $addedNames"
+            val sysCipher = E2eeCryptoManager.encryptText(sysText, groupKey, room.id).take(4000)
+            val nowMs = System.currentTimeMillis()
+
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "memberUids" to updatedMembers,
+                    "lastMessageCipher" to sysCipher,
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to myUid,
+                    "lastMessageTimeMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            toAdd.forEach { friend ->
+                val wrapped = E2eeCryptoManager.wrapGroupKeyForMember(
+                    myIdentity = myIdentity,
+                    recipientPublicKeyB64 = friend.e2eePublicKey,
+                    groupKey = groupKey,
+                    roomId = room.id
+                )
+                writeGroupMemberDoc(
+                    roomId = room.id,
+                    targetUid = friend.userId,
+                    displayName = friend.displayName.ifBlank { friend.phoneNumber },
+                    phoneLabel = friend.phoneNumber,
+                    avatarBase64 = friend.avatarBase64,
+                    e2eePublicKey = friend.e2eePublicKey,
+                    role = MemberRole.MEMBER,
+                    encryptedGroupKey = wrapped,
+                    markOnline = false
+                )
+                runCatching { prefsRepo?.saveKnownContact(friend) }
+            }
+
+            if (room.inviteEnabled && room.inviteCode.isNotBlank()) {
+                runCatching {
+                    db.collection("groupInvites").document(room.inviteCode).update(
+                        mapOf(
+                            "memberCount" to updatedMembers.size,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            postGroupSystemMessage(
+                roomId = room.id,
+                memberUids = updatedMembers,
+                roomKey = groupKey,
+                text = sysText,
+                updateRoomPreview = false
+            )
+
+            Result.success(toAdd.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeGroupMember(
+        room: ChatRoom,
+        targetUid: String,
+        targetName: String,
+        members: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            require(targetUid.isNotBlank() && targetUid != myUid) { "Cannot remove yourself here." }
+            val groupKey = resolveRoomKey(room, members, myUid)
+
+            val remaining = room.memberUids - targetUid
+            val remainingAdmins = (room.adminUids - targetUid).ifEmpty { listOf(myUid) }
+            val sysText = "${myAccount.displayName.ifBlank { "Admin" }} removed ${targetName.ifBlank { "a member" }}"
+            val sysCipher = if (groupKey != null) {
+                E2eeCryptoManager.encryptText(sysText, groupKey, room.id).take(4000)
+            } else ""
+            val nowMs = System.currentTimeMillis()
+
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "memberUids" to remaining,
+                    "adminUids" to remainingAdmins,
+                    "lastMessageCipher" to sysCipher,
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to myUid,
+                    "lastMessageTimeMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            runCatching {
+                db.collection("rooms").document(room.id)
+                    .collection("members").document(targetUid)
+                    .delete().await()
+            }
+
+            if (room.inviteEnabled && room.inviteCode.isNotBlank()) {
+                runCatching {
+                    db.collection("groupInvites").document(room.inviteCode).update(
+                        mapOf(
+                            "memberCount" to remaining.size.coerceAtLeast(1),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            if (groupKey != null && remaining.isNotEmpty()) {
+                postGroupSystemMessage(
+                    roomId = room.id,
+                    memberUids = remaining,
+                    roomKey = groupKey,
+                    text = sysText,
+                    updateRoomPreview = false
+                )
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setGroupMemberAdmin(
+        room: ChatRoom,
+        targetUid: String,
+        targetName: String,
+        makeAdmin: Boolean,
+        members: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            val updatedAdmins = if (makeAdmin) {
+                (room.adminUids + targetUid).distinct()
+            } else {
+                (room.adminUids - targetUid).ifEmpty { listOf(myUid) }
+            }
+            require(updatedAdmins.isNotEmpty()) { "At least one admin must remain." }
+
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "adminUids" to updatedAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            runCatching {
+                db.collection("rooms").document(room.id)
+                    .collection("members").document(targetUid)
+                    .update(
+                        mapOf(
+                            "role" to if (makeAdmin) MemberRole.ADMIN.name else MemberRole.MEMBER.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            }
+
+            val groupKey = resolveRoomKey(room, members, myUid)
+            if (groupKey != null) {
+                val action = if (makeAdmin) "made $targetName a group admin" else "dismissed $targetName as admin"
+                postGroupSystemMessage(
+                    roomId = room.id,
+                    memberUids = room.memberUids,
+                    roomKey = groupKey,
+                    text = "${myAccount.displayName.ifBlank { "Admin" }} $action",
+                    updateRoomPreview = true
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupInfo(
+        room: ChatRoom,
+        groupName: String,
+        groupDescription: String,
+        groupAvatarBase64: String?,
+        members: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            val cleanName = groupName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Group name cannot be empty." }
+            val cleanDesc = groupDescription.trim().take(500)
+
+            val updates = mutableMapOf<String, Any>(
+                "groupName" to cleanName,
+                "groupDescription" to cleanDesc,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (groupAvatarBase64 != null) {
+                updates["groupAvatarBase64"] = groupAvatarBase64.take(235_000)
+            }
+            db.collection("rooms").document(room.id).update(updates).await()
+
+            if (room.inviteCode.isNotBlank()) {
+                val invUpdates = mutableMapOf<String, Any>(
+                    "groupName" to cleanName,
+                    "groupDescription" to cleanDesc,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (groupAvatarBase64 != null) {
+                    invUpdates["groupAvatarBase64"] = groupAvatarBase64.take(235_000)
+                }
+                runCatching {
+                    db.collection("groupInvites").document(room.inviteCode).update(invUpdates).await()
+                }
+            }
+
+            val groupKey = resolveRoomKey(room, members, myUid)
+            if (groupKey != null) {
+                postGroupSystemMessage(
+                    roomId = room.id,
+                    memberUids = room.memberUids,
+                    roomKey = groupKey,
+                    text = "${myAccount.displayName.ifBlank { "Member" }} updated the group info",
+                    updateRoomPreview = true
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupPermissions(
+        room: ChatRoom,
+        onlyAdminsCanMessage: Boolean,
+        onlyAdminsCanEditInfo: Boolean,
+        onlyAdminsCanAddMembers: Boolean,
+        members: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "onlyAdminsCanMessage" to onlyAdminsCanMessage,
+                    "onlyAdminsCanEditInfo" to onlyAdminsCanEditInfo,
+                    "onlyAdminsCanAddMembers" to onlyAdminsCanAddMembers,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val groupKey = resolveRoomKey(room, members, myUid)
+            if (groupKey != null) {
+                postGroupSystemMessage(
+                    roomId = room.id,
+                    memberUids = room.memberUids,
+                    roomKey = groupKey,
+                    text = "${myAccount.displayName.ifBlank { "Admin" }} updated group permissions",
+                    updateRoomPreview = true
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setGroupInviteLink(
+        room: ChatRoom,
+        members: List<RoomMember>,
+        enable: Boolean,
+        resetCode: Boolean = false
+    ): Result<String> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            val oldCode = room.inviteCode.trim()
+            if (!enable) {
+                db.collection("rooms").document(room.id).update(
+                    mapOf(
+                        "inviteEnabled" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                if (oldCode.isNotBlank()) {
+                    runCatching {
+                        db.collection("groupInvites").document(oldCode).update(
+                            mapOf(
+                                "enabled" to false,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                return Result.success(oldCode)
+            }
+
+            val groupKey = resolveRoomKey(room, members, myUid)
+                ?: error("Group encryption key is unavailable.")
+            val nextCode = if (resetCode || oldCode.length < 8) generateInviteCode() else oldCode
+            if (resetCode && oldCode.isNotBlank() && oldCode != nextCode) {
+                runCatching { db.collection("groupInvites").document(oldCode).delete().await() }
+            }
+
+            val inviteWrapped = E2eeCryptoManager.wrapGroupKeyForInviteCode(nextCode, groupKey, room.id)
+            val invRef = db.collection("groupInvites").document(nextCode)
+            val existingInv = runCatching { invRef.get().await() }.getOrNull()
+            if (existingInv == null || !existingInv.exists()) {
+                invRef.set(
+                    mapOf(
+                        "inviteCode" to nextCode,
+                        "roomId" to room.id,
+                        "creatorId" to myUid,
+                        "groupName" to room.groupName.ifBlank { "Mew Group" }.take(60),
+                        "groupDescription" to room.groupDescription.take(500),
+                        "groupAvatarBase64" to room.groupAvatarBase64.take(235_000),
+                        "memberCount" to room.memberUids.size.coerceIn(1, 50),
+                        "inviteWrappedKey" to inviteWrapped,
+                        "enabled" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                invRef.update(
+                    mapOf(
+                        "groupName" to room.groupName.ifBlank { "Mew Group" }.take(60),
+                        "groupDescription" to room.groupDescription.take(500),
+                        "groupAvatarBase64" to room.groupAvatarBase64.take(235_000),
+                        "memberCount" to room.memberUids.size.coerceIn(1, 50),
+                        "inviteWrappedKey" to inviteWrapped,
+                        "enabled" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "inviteCode" to nextCode,
+                    "inviteEnabled" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(nextCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchGroupInvitePreview(rawCode: String): Result<GroupInvite?> {
+        val code = rawCode.trim().uppercase()
+        if (code.length !in 8..32 || !code.matches(Regex("^[A-Z0-9_\\-]+$"))) {
+            return Result.failure(IllegalArgumentException("Enter a valid invite code (e.g. MEW-XXXXXXXXXXXX)."))
+        }
+        val path = "groupInvites/$code"
+        return try {
+            requireUserId()
+            val snap = db.collection("groupInvites").document(code).get().await()
+            if (!snap.exists()) {
+                Result.success(null)
+            } else {
+                val invite = snap.toObject(GroupInvite::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                Result.success(invite)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinGroupViaInvite(
+        invite: GroupInvite,
+        myAccount: UserAccount
+    ): Result<String> {
+        var path = "rooms/${invite.roomId}"
+        return try {
+            val myUid = requireUserId()
+            val ctx = appContext ?: error("App context required")
+            require(invite.enabled) { "This group invite link has been disabled by an admin." }
+            require(invite.memberCount < 50) { "This group is already full (50/50 members)." }
+
+            val alreadyInRoom = runCatching {
+                db.collection("rooms").document(invite.roomId).get().await()
+                    .toObject(ChatRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.getOrNull()
+            if (alreadyInRoom != null && myUid in alreadyInRoom.memberUids) {
+                return Result.success(alreadyInRoom.id)
+            }
+
+            val groupKey = E2eeCryptoManager.unwrapGroupKeyFromInviteCode(
+                inviteCode = invite.inviteCode,
+                wrappedPayload = invite.inviteWrappedKey,
+                roomId = invite.roomId
+            ) ?: error("Could not verify this group's encryption key.")
+            E2eeCryptoManager.saveCachedGroupKey(ctx, myUid, invite.roomId, groupKey)
+
+            val myIdentity = E2eeCryptoManager.getOrCreateLocalIdentity(ctx, myUid)
+            val myName = myAccount.displayName.ifBlank { "Mew Friend" }
+            val sysText = "$myName joined using invite code"
+            val sysCipher = E2eeCryptoManager.encryptText(sysText, groupKey, invite.roomId).take(4000)
+            val nowMs = System.currentTimeMillis()
+
+            db.collection("rooms").document(invite.roomId).update(
+                mapOf(
+                    "memberUids" to FieldValue.arrayUnion(myUid),
+                    "lastMessageCipher" to sysCipher,
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to myUid,
+                    "lastMessageTimeMs" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val joinedRoom = fetchRoomOnce(invite.roomId)
+            val myWrapped = E2eeCryptoManager.wrapGroupKeyForMember(
+                myIdentity = myIdentity,
+                recipientPublicKeyB64 = myIdentity.publicKeyB64,
+                groupKey = groupKey,
+                roomId = invite.roomId
+            )
+            writeGroupMemberDoc(
+                roomId = invite.roomId,
+                targetUid = myUid,
+                displayName = myName,
+                phoneLabel = myAccount.phoneNumber,
+                avatarBase64 = myAccount.avatarBase64,
+                e2eePublicKey = myIdentity.publicKeyB64,
+                role = MemberRole.MEMBER,
+                encryptedGroupKey = myWrapped,
+                markOnline = true
+            )
+
+            val finalMembers = joinedRoom?.memberUids ?: listOf(myUid)
+            runCatching {
+                db.collection("groupInvites").document(invite.inviteCode).update(
+                    mapOf(
+                        "memberCount" to finalMembers.size.coerceIn(1, 50),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            postGroupSystemMessage(
+                roomId = invite.roomId,
+                memberUids = finalMembers,
+                roomKey = groupKey,
+                text = sysText,
+                updateRoomPreview = false
+            )
+
+            Result.success(invite.roomId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveGroup(
+        room: ChatRoom,
+        members: List<RoomMember>,
+        myAccount: UserAccount
+    ): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            val myUid = requireUserId()
+            if (room.memberUids.size <= 1) {
+                if (room.inviteCode.isNotBlank()) {
+                    runCatching { db.collection("groupInvites").document(room.inviteCode).delete().await() }
+                }
+                db.collection("rooms").document(room.id).delete().await()
+                return Result.success(Unit)
+            }
+
+            val groupKey = resolveRoomKey(room, members, myUid)
+            val myName = myAccount.displayName.ifBlank { "Member" }
+            val sysText = "$myName left the group"
+
+            // Post system event FIRST while still in room.memberUids
+            if (groupKey != null) {
+                postGroupSystemMessage(
+                    roomId = room.id,
+                    memberUids = room.memberUids,
+                    roomKey = groupKey,
+                    text = sysText,
+                    updateRoomPreview = false
+                )
+            }
+
+            val remainingMembers = room.memberUids - myUid
+            if (room.inviteEnabled && room.inviteCode.isNotBlank()) {
+                runCatching {
+                    db.collection("groupInvites").document(room.inviteCode).update(
+                        mapOf(
+                            "memberCount" to remainingMembers.size.coerceAtLeast(1),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            val nextAdmins = (room.adminUids - myUid).ifEmpty { listOf(remainingMembers.first()) }
+            val sysCipher = if (groupKey != null) {
+                E2eeCryptoManager.encryptText(sysText, groupKey, room.id).take(4000)
+            } else ""
+
+            db.collection("rooms").document(room.id).update(
+                mapOf(
+                    "memberUids" to remainingMembers,
+                    "adminUids" to nextAdmins,
+                    "lastMessageCipher" to sysCipher,
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to myUid,
+                    "lastMessageTimeMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            runCatching {
+                db.collection("rooms").document(room.id)
+                    .collection("members").document(myUid)
+                    .delete().await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGroupRoom(room: ChatRoom): Result<Unit> {
+        val path = "rooms/${room.id}"
+        return try {
+            requireUserId()
+            if (room.inviteCode.isNotBlank()) {
+                runCatching { db.collection("groupInvites").document(room.inviteCode).delete().await() }
+            }
+            db.collection("rooms").document(room.id).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun writeGroupMemberDoc(
+        roomId: String,
+        targetUid: String,
+        displayName: String,
+        phoneLabel: String,
+        avatarBase64: String,
+        e2eePublicKey: String,
+        role: MemberRole,
+        encryptedGroupKey: String,
+        markOnline: Boolean
+    ) {
+        val nowMs = System.currentTimeMillis()
+        db.collection("rooms").document(roomId)
+            .collection("members").document(targetUid)
+            .set(
+                mapOf(
+                    "userId" to targetUid,
+                    "displayName" to displayName.trim().ifBlank { "Mew Friend" }.take(30),
+                    "phoneLabel" to phoneLabel.trim().take(24),
+                    "avatarBase64" to avatarBase64.take(235_000),
+                    "e2eePublicKey" to e2eePublicKey.take(512),
+                    "role" to role.name,
+                    "encryptedGroupKey" to encryptedGroupKey.take(1024),
+                    "online" to markOnline,
+                    "typing" to false,
+                    "lastSeenMs" to if (markOnline) nowMs else 0L,
+                    "deliveredMs" to 0L,
+                    "readMs" to 0L,
+                    "sendReadReceipts" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+    }
+
+    private suspend fun postGroupSystemMessage(
+        roomId: String,
+        memberUids: List<String>,
+        roomKey: SecretKey,
+        text: String,
+        updateRoomPreview: Boolean
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        val cleanText = text.trim().take(240)
+        if (cleanText.isBlank()) return
+        val cipher = E2eeCryptoManager.encryptText(cleanText, roomKey, roomId)
+        val nowMs = System.currentTimeMillis()
+        val msgRef = db.collection("rooms").document(roomId).collection("messages").document()
+        msgRef.set(
+            mapOf(
+                "authorUid" to uid,
+                "senderId" to uid,
+                "memberUids" to memberUids,
+                "type" to MessageType.SYSTEM.name,
+                "text" to cipher,
+                "mediaPayload" to "",
+                "mediaDurationMs" to 0L,
+                "replyToId" to "",
+                "reactions" to emptyMap<String, String>(),
+                "pollVotes" to emptyMap<String, String>(),
+                "pollClosed" to false,
+                "starredBy" to emptyList<String>(),
+                "hiddenFor" to emptyList<String>(),
+                "deleted" to false,
+                "edited" to false,
+                "clientTimeMs" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        if (updateRoomPreview) {
+            runCatching {
+                db.collection("rooms").document(roomId).update(
+                    mapOf(
+                        "lastMessageCipher" to cipher.take(4000),
+                        "lastMessageType" to MessageType.SYSTEM.name,
+                        "lastMessageSenderId" to uid,
+                        "lastMessageTimeMs" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
         }
     }
 }

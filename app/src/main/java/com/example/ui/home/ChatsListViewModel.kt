@@ -9,8 +9,10 @@ import com.example.crypto.E2eeCryptoManager
 import com.example.data.ChatRepository
 import com.example.data.ChatRoom
 import com.example.data.DisappearingTimer
+import com.example.data.GroupInvite
 import com.example.data.LocalPreferencesRepository
 import com.example.data.LocalSettings
+import com.example.data.MessageType
 import com.example.data.PhoneDirectoryEntry
 import com.example.data.RoomMember
 import com.example.data.UiState
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -49,7 +52,13 @@ data class ChatListItem(
     val lastMessageIsMine: Boolean,
     val lastMessageDelivered: Boolean,
     val lastMessageRead: Boolean,
-    val hasUnread: Boolean
+    val hasUnread: Boolean,
+    val isGroup: Boolean = false,
+    val memberCount: Int = 2,
+    val isMuted: Boolean = false,
+    val typingNames: List<String> = emptyList(),
+    val lastSenderPrefix: String = "",
+    val members: List<RoomMember> = emptyList()
 )
 
 sealed interface PhoneSearchState {
@@ -58,6 +67,14 @@ sealed interface PhoneSearchState {
     data class Found(val entry: PhoneDirectoryEntry, val isSelf: Boolean) : PhoneSearchState
     data class NotFound(val formattedPhone: String) : PhoneSearchState
     data class Error(val message: String) : PhoneSearchState
+}
+
+sealed interface InviteLookupState {
+    data object Idle : InviteLookupState
+    data object Searching : InviteLookupState
+    data class Found(val invite: GroupInvite, val alreadyMember: Boolean) : InviteLookupState
+    data class NotFound(val code: String) : InviteLookupState
+    data class Error(val message: String) : InviteLookupState
 }
 
 class ChatsListViewModel(
@@ -83,11 +100,24 @@ class ChatsListViewModel(
     private val _phoneSearchState = MutableStateFlow<PhoneSearchState>(PhoneSearchState.Idle)
     val phoneSearchState: StateFlow<PhoneSearchState> = _phoneSearchState.asStateFlow()
 
+    private val _inviteLookupState = MutableStateFlow<InviteLookupState>(InviteLookupState.Idle)
+    val inviteLookupState: StateFlow<InviteLookupState> = _inviteLookupState.asStateFlow()
+
     private val _isOpeningChat = MutableStateFlow(false)
     val isOpeningChat: StateFlow<Boolean> = _isOpeningChat.asStateFlow()
 
+    private val _isCreatingGroup = MutableStateFlow(false)
+    val isCreatingGroup: StateFlow<Boolean> = _isCreatingGroup.asStateFlow()
+
+    private val _isJoiningGroup = MutableStateFlow(false)
+    val isJoiningGroup: StateFlow<Boolean> = _isJoiningGroup.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val mutedRoomIdsFlow: Flow<Set<String>> = localSettings
+        .map { it.mutedRoomIds }
+        .distinctUntilChanged()
 
     @Suppress("OPT_IN_USAGE")
     val chatItemsState: StateFlow<UiState<List<ChatListItem>>> = retryTrigger.flatMapLatest {
@@ -97,17 +127,14 @@ class ChatsListViewModel(
                     flowOf(UiState.Success(emptyList()))
                 } else {
                     val roomFlows: List<Flow<ChatListItem>> = rooms.map { room ->
-                        val partnerUid = room.memberUids.firstOrNull { it != currentUserId }.orEmpty()
-                        val partnerFlow = if (partnerUid.isNotBlank()) {
-                            chatRepo.observeMember(room.id, partnerUid, currentUserId).catch { emit(null) }
-                        } else {
-                            flowOf(null)
-                        }
-                        val myMemberFlow = chatRepo.observeMember(room.id, currentUserId, currentUserId)
-                            .catch { emit(null) }
-
-                        combine(partnerFlow, myMemberFlow) { partner, me ->
-                            buildChatListItem(room, partnerUid, partner, me)
+                        val membersFlow = chatRepo.observeRoomMembers(room.id, currentUserId)
+                            .catch { emit(emptyList()) }
+                        combine(membersFlow, mutedRoomIdsFlow) { members, mutedIds ->
+                            buildChatListItem(
+                                room = room,
+                                members = members,
+                                isMuted = room.id in mutedIds
+                            )
                         }
                     }
                     combine(roomFlows) { array ->
@@ -124,18 +151,26 @@ class ChatsListViewModel(
 
     private fun buildChatListItem(
         room: ChatRoom,
-        partnerUid: String,
-        partner: RoomMember?,
-        me: RoomMember?
+        members: List<RoomMember>,
+        isMuted: Boolean
     ): ChatListItem {
-        val partnerPub = partner?.e2eePublicKey.orEmpty()
-        val roomKey = if (partnerPub.isNotBlank()) {
-            val myId = E2eeCryptoManager.getOrCreateLocalIdentity(appContext, currentUserId)
-            E2eeCryptoManager.deriveRoomSecretKey(currentUserId, myId.privateKey, partnerPub, room.id)
-        } else null
+        val isGroup = room.isGroupRoom()
+        val me = members.firstOrNull { it.userId == currentUserId }
+        val others = members.filter { it.userId != currentUserId }
+        val partner = if (!isGroup) others.firstOrNull() else null
+        val partnerUid = if (!isGroup) {
+            partner?.userId ?: room.memberUids.firstOrNull { it != currentUserId }.orEmpty()
+        } else {
+            room.id
+        }
 
+        val roomKey = chatRepo.resolveRoomKey(room, members, currentUserId)
         val decryptedSummary = when {
-            room.lastMessageCipher.isBlank() -> "Tap to send an encrypted message"
+            room.lastMessageCipher.isBlank() -> {
+                if (isGroup) "Group created • Tap to chat"
+                else "Tap to send an encrypted message"
+            }
+            roomKey == null -> "Encrypted message"
             else -> E2eeCryptoManager.decryptText(room.lastMessageCipher, roomKey, room.id)
         }
 
@@ -145,24 +180,64 @@ class ChatsListViewModel(
             room.lastMessageSenderId.isNotBlank() &&
             lastTs > (me?.readMs ?: 0L)
 
-        val isDelivered = isMine && partner != null && partner.deliveredMs >= lastTs
-        val isRead = isMine && partner != null && partner.sendReadReceipts && partner.readMs >= lastTs
+        val isDelivered = if (!isGroup) {
+            isMine && partner != null && partner.deliveredMs >= lastTs
+        } else {
+            isMine && others.isNotEmpty() && others.any { it.deliveredMs >= lastTs }
+        }
+        val isRead = if (!isGroup) {
+            isMine && partner != null && partner.sendReadReceipts && partner.readMs >= lastTs
+        } else {
+            val receiptOthers = others.filter { it.sendReadReceipts }
+            isMine && receiptOthers.isNotEmpty() && receiptOthers.all { it.readMs >= lastTs }
+        }
+
+        val typingNames = others.filter { it.typing }.map {
+            it.displayName.ifBlank { it.phoneLabel.ifBlank { "Member" } }
+        }
+
+        val lastSenderPrefix = if (isGroup &&
+            room.lastMessageSenderId.isNotBlank() &&
+            room.lastMessageType != MessageType.SYSTEM.name &&
+            room.lastMessageCipher.isNotBlank()
+        ) {
+            if (isMine) "You: "
+            else {
+                val sender = members.firstOrNull { it.userId == room.lastMessageSenderId }
+                val sName = sender?.displayName?.ifBlank { sender.phoneLabel }.orEmpty()
+                if (sName.isNotBlank()) "${sName.substringBefore(' ')}: " else ""
+            }
+        } else ""
+
+        val title = if (isGroup) {
+            room.groupName.ifBlank { "Mew Group" }
+        } else {
+            partner?.displayName?.ifBlank { partner.phoneLabel } ?: "Mew Friend"
+        }
+
+        val avatarB64 = if (isGroup) room.groupAvatarBase64 else partner?.avatarBase64.orEmpty()
 
         return ChatListItem(
             room = room,
             partnerUid = partnerUid,
-            partnerName = partner?.displayName?.ifBlank { partner.phoneLabel } ?: "Mew Friend",
-            partnerPhone = partner?.phoneLabel.orEmpty(),
-            partnerAvatarBase64 = partner?.avatarBase64.orEmpty(),
-            partnerOnline = partner?.online == true,
-            partnerTyping = partner?.typing == true,
+            partnerName = title,
+            partnerPhone = if (isGroup) "${room.memberUids.size.coerceAtLeast(members.size)} members" else partner?.phoneLabel.orEmpty(),
+            partnerAvatarBase64 = avatarB64,
+            partnerOnline = if (isGroup) others.any { it.online } else partner?.online == true,
+            partnerTyping = typingNames.isNotEmpty(),
             lastSeenMs = partner?.lastSeenMs ?: 0L,
             lastMessagePreview = decryptedSummary,
             lastMessageTimeMs = lastTs,
             lastMessageIsMine = isMine,
             lastMessageDelivered = isDelivered,
             lastMessageRead = isRead,
-            hasUnread = hasUnread
+            hasUnread = hasUnread,
+            isGroup = isGroup,
+            memberCount = room.memberUids.size.coerceAtLeast(members.size),
+            isMuted = isMuted,
+            typingNames = typingNames,
+            lastSenderPrefix = lastSenderPrefix,
+            members = members
         )
     }
 
@@ -172,6 +247,19 @@ class ChatsListViewModel(
 
     fun onSearchQueryChanged(query: String) {
         _searchQuery.value = query
+    }
+
+    fun toggleRoomMuted(roomId: String, currentlyMuted: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setRoomMuted(roomId, !currentlyMuted)
+            showToast(
+                if (!currentlyMuted) {
+                    L10n.t(localSettings.value.appLanguage, "Chat muted", "চ্যাট মিউট করা হয়েছে")
+                } else {
+                    L10n.t(localSettings.value.appLanguage, "Chat unmuted", "মিউট বন্ধ করা হয়েছে")
+                }
+            )
+        }
     }
 
     fun searchDirectoryByPhone(rawPhone: String) {
@@ -203,6 +291,114 @@ class ChatsListViewModel(
 
     fun clearPhoneSearch() {
         _phoneSearchState.value = PhoneSearchState.Idle
+    }
+
+    fun lookupGroupInvite(rawCode: String) {
+        val trimmed = rawCode.trim().uppercase()
+        if (trimmed.isEmpty()) {
+            _inviteLookupState.value = InviteLookupState.Error("Enter a group invite code.")
+            return
+        }
+        _inviteLookupState.value = InviteLookupState.Searching
+        viewModelScope.launch {
+            chatRepo.fetchGroupInvitePreview(trimmed)
+                .onSuccess { invite ->
+                    if (invite == null) {
+                        _inviteLookupState.value = InviteLookupState.NotFound(trimmed)
+                    } else {
+                        val currentItems = (chatItemsState.value as? UiState.Success)?.data.orEmpty()
+                        val alreadyIn = currentItems.any { it.room.id == invite.roomId }
+                        _inviteLookupState.value = InviteLookupState.Found(invite, alreadyMember = alreadyIn)
+                    }
+                }
+                .onFailure { err ->
+                    _inviteLookupState.value = InviteLookupState.Error(
+                        err.localizedMessage ?: "Couldn't verify invite code"
+                    )
+                }
+        }
+    }
+
+    fun clearInviteLookup() {
+        _inviteLookupState.value = InviteLookupState.Idle
+    }
+
+    fun joinGroupByInvite(invite: GroupInvite, onJoined: (String) -> Unit) {
+        val myAcc = userAccountFlow.value
+        if (myAcc == null) {
+            showToast("Account is still loading…")
+            return
+        }
+        if (_isJoiningGroup.value) return
+        _isJoiningGroup.value = true
+        viewModelScope.launch {
+            chatRepo.joinGroupViaInvite(invite, myAcc)
+                .onSuccess { roomId ->
+                    _isJoiningGroup.value = false
+                    clearInviteLookup()
+                    showToast(
+                        L10n.t(
+                            localSettings.value.appLanguage,
+                            "Joined ${invite.groupName}",
+                            "${invite.groupName} গ্রুপে যোগ দিয়েছেন"
+                        )
+                    )
+                    onJoined(roomId)
+                }
+                .onFailure { err ->
+                    _isJoiningGroup.value = false
+                    showToast(err.localizedMessage ?: "Couldn't join group")
+                }
+        }
+    }
+
+    fun createGroup(
+        groupName: String,
+        groupDescription: String,
+        avatarUri: Uri?,
+        selectedMembers: List<PhoneDirectoryEntry>,
+        onlyAdminsCanMessage: Boolean,
+        onlyAdminsCanEditInfo: Boolean,
+        onlyAdminsCanAddMembers: Boolean,
+        enableInviteLink: Boolean,
+        onCreated: (String) -> Unit
+    ) {
+        val myAcc = userAccountFlow.value
+        if (myAcc == null) {
+            showToast("Account is still loading…")
+            return
+        }
+        if (_isCreatingGroup.value) return
+        _isCreatingGroup.value = true
+        viewModelScope.launch {
+            val avatarB64 = if (avatarUri != null) {
+                MediaUtils.compressUriToBase64(appContext, avatarUri, maxDimension = 256, maxBytes = 75_000).orEmpty()
+            } else ""
+            chatRepo.createGroupRoom(
+                groupName = groupName,
+                groupDescription = groupDescription,
+                groupAvatarBase64 = avatarB64,
+                selectedMembers = selectedMembers,
+                myAccount = myAcc,
+                onlyAdminsCanMessage = onlyAdminsCanMessage,
+                onlyAdminsCanEditInfo = onlyAdminsCanEditInfo,
+                onlyAdminsCanAddMembers = onlyAdminsCanAddMembers,
+                enableInviteLink = enableInviteLink
+            ).onSuccess { roomId ->
+                _isCreatingGroup.value = false
+                showToast(
+                    L10n.t(
+                        localSettings.value.appLanguage,
+                        "Group created!",
+                        "গ্রুপ তৈরি হয়েছে!"
+                    )
+                )
+                onCreated(roomId)
+            }.onFailure { err ->
+                _isCreatingGroup.value = false
+                showToast(err.localizedMessage ?: "Couldn't create group")
+            }
+        }
     }
 
     fun openOrCreateChatWith(partner: PhoneDirectoryEntry, onOpened: (String) -> Unit) {

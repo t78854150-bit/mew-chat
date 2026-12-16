@@ -10,6 +10,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 8 && code.size() <= 32 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidPhoneKey(phoneKey) {
       return phoneKey is string && phoneKey.size() >= 5 && phoneKey.size() <= 20 && phoneKey.matches('^[0-9]+$');
     }
@@ -40,6 +44,34 @@ service cloud.firestore {
         request.auth.uid in roomDoc(roomId).data.memberUids;
     }
 
+    function isGroupRoom(data) {
+      return 'roomType' in data && data.roomType == 'GROUP';
+    }
+
+    function isRoomAdmin(roomData) {
+      return isSignedIn() && (
+        ('adminUids' in roomData && request.auth.uid in roomData.adminUids) ||
+        roomData.creatorId == request.auth.uid
+      );
+    }
+
+    function canEditRoomInfo(roomData) {
+      return isRoomAdmin(roomData) ||
+        !('onlyAdminsCanEditInfo' in roomData && roomData.onlyAdminsCanEditInfo == true);
+    }
+
+    function canAddRoomMembers(roomData) {
+      return isRoomAdmin(roomData) ||
+        !('onlyAdminsCanAddMembers' in roomData && roomData.onlyAdminsCanAddMembers == true);
+    }
+
+    function canSendInRoom(roomData) {
+      return isSignedIn() &&
+        request.auth.uid in roomData.memberUids &&
+        (!isGroupRoom(roomData) || isRoomAdmin(roomData) ||
+          !('onlyAdminsCanMessage' in roomData && roomData.onlyAdminsCanMessage == true));
+    }
+
     function isValidUserAccount(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
@@ -65,16 +97,40 @@ service cloud.firestore {
     }
 
     function isValidRoom(data) {
+      let groupMode = isGroupRoom(data);
       return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
-        data.memberUids is list && data.memberUids.size() == 2 &&
-        data.memberUids[0] is string && data.memberUids[0].size() >= 1 && data.memberUids[0].size() <= 128 &&
-        data.memberUids[1] is string && data.memberUids[1].size() >= 1 && data.memberUids[1].size() <= 128 &&
-        data.memberUids[0] != data.memberUids[1] &&
+        (!('roomType' in data) || data.roomType in ['DM', 'GROUP']) &&
+        (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 60)) &&
+        (!('groupDescription' in data) || (data.groupDescription is string && data.groupDescription.size() <= 500)) &&
+        (!('groupAvatarBase64' in data) || (data.groupAvatarBase64 is string && data.groupAvatarBase64.size() <= 240000)) &&
+        (!('adminUids' in data) || (data.adminUids is list && data.adminUids.size() <= 50 && (data.adminUids.size() == 0 || data.adminUids[0] is string))) &&
+        (!('onlyAdminsCanMessage' in data) || data.onlyAdminsCanMessage is bool) &&
+        (!('onlyAdminsCanEditInfo' in data) || data.onlyAdminsCanEditInfo is bool) &&
+        (!('onlyAdminsCanAddMembers' in data) || data.onlyAdminsCanAddMembers is bool) &&
+        (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 32)) &&
+        (!('inviteEnabled' in data) || data.inviteEnabled is bool) &&
+        data.memberUids is list &&
+        (
+          (
+            !groupMode &&
+            data.memberUids.size() == 2 &&
+            data.memberUids[0] is string && data.memberUids[0].size() >= 1 && data.memberUids[0].size() <= 128 &&
+            data.memberUids[1] is string && data.memberUids[1].size() >= 1 && data.memberUids[1].size() <= 128 &&
+            data.memberUids[0] != data.memberUids[1]
+          ) ||
+          (
+            groupMode &&
+            data.memberUids.size() >= 1 && data.memberUids.size() <= 50 &&
+            data.memberUids[0] is string && data.memberUids[0].size() >= 1 && data.memberUids[0].size() <= 128 &&
+            'groupName' in data && data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+            'adminUids' in data && data.adminUids is list && data.adminUids.size() >= 1
+          )
+        ) &&
         data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128 &&
-        data.blockedBy is list && data.blockedBy.size() <= 2 &&
+        data.blockedBy is list && data.blockedBy.size() <= 50 &&
         (data.blockedBy.size() == 0 || data.blockedBy[0] is string) &&
         data.lastMessageCipher is string && data.lastMessageCipher.size() <= 4000 &&
-        data.lastMessageType in ['', 'TEXT', 'IMAGE', 'AUDIO'] &&
+        data.lastMessageType in ['', 'TEXT', 'IMAGE', 'AUDIO', 'POLL', 'SYSTEM'] &&
         data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
         data.lastMessageTimeMs is int && data.lastMessageTimeMs >= 0 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -87,6 +143,8 @@ service cloud.firestore {
         data.phoneLabel is string && data.phoneLabel.size() <= 24 &&
         data.avatarBase64 is string && data.avatarBase64.size() <= 240000 &&
         data.e2eePublicKey is string && data.e2eePublicKey.size() <= 512 &&
+        (!('role' in data) || data.role in ['ADMIN', 'MEMBER']) &&
+        (!('encryptedGroupKey' in data) || (data.encryptedGroupKey is string && data.encryptedGroupKey.size() <= 1024)) &&
         data.online is bool &&
         data.typing is bool &&
         data.lastSeenMs is int && data.lastSeenMs >= 0 &&
@@ -100,17 +158,19 @@ service cloud.firestore {
     function isValidMessage(data) {
       return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
         data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
-        data.memberUids is list && data.memberUids.size() == 2 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 &&
         data.senderId in data.memberUids &&
-        data.type in ['TEXT', 'IMAGE', 'AUDIO'] &&
+        data.type in ['TEXT', 'IMAGE', 'AUDIO', 'POLL', 'SYSTEM'] &&
         data.text is string && data.text.size() <= 8000 &&
         data.mediaPayload is string && data.mediaPayload.size() <= 960000 &&
         data.mediaDurationMs is int && data.mediaDurationMs >= 0 &&
         data.replyToId is string && data.replyToId.size() <= 128 &&
-        data.reactions is map && data.reactions.size() <= 2 &&
-        data.starredBy is list && data.starredBy.size() <= 2 &&
+        data.reactions is map && data.reactions.size() <= 50 &&
+        (!('pollVotes' in data) || (data.pollVotes is map && data.pollVotes.size() <= 50)) &&
+        (!('pollClosed' in data) || data.pollClosed is bool) &&
+        data.starredBy is list && data.starredBy.size() <= 50 &&
         (data.starredBy.size() == 0 || data.starredBy[0] is string) &&
-        data.hiddenFor is list && data.hiddenFor.size() <= 2 &&
+        data.hiddenFor is list && data.hiddenFor.size() <= 50 &&
         (data.hiddenFor.size() == 0 || data.hiddenFor[0] is string) &&
         data.deleted is bool &&
         data.edited is bool &&
@@ -119,17 +179,49 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidGroupInvite(data) {
+      return isValidInviteCode(data.inviteCode) &&
+        isValidId(data.roomId) &&
+        data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 60 &&
+        data.groupDescription is string && data.groupDescription.size() <= 500 &&
+        data.groupAvatarBase64 is string && data.groupAvatarBase64.size() <= 240000 &&
+        data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 50 &&
+        data.inviteWrappedKey is string && data.inviteWrappedKey.size() <= 512 &&
+        data.enabled is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isGroupCall(data) {
+      return 'callScope' in data && data.callScope == 'GROUP';
+    }
+
     function isValidCall(data) {
+      let groupCall = isGroupCall(data);
       return isValidId(data.roomId) &&
         data.callerId is string && data.callerId.size() >= 1 && data.callerId.size() <= 128 &&
         data.calleeId is string && data.calleeId.size() >= 1 && data.calleeId.size() <= 128 &&
-        data.callerId != data.calleeId &&
-        data.memberUids is list && data.memberUids.size() == 2 &&
-        data.callerId in data.memberUids &&
-        data.calleeId in data.memberUids &&
+        (!('callScope' in data) || data.callScope in ['DM', 'GROUP']) &&
+        (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 60)) &&
+        (!('activeParticipantUids' in data) || (data.activeParticipantUids is list && data.activeParticipantUids.size() <= 50)) &&
+        data.memberUids is list && data.callerId in data.memberUids &&
+        (
+          (
+            !groupCall &&
+            data.callerId != data.calleeId &&
+            data.memberUids.size() == 2 &&
+            data.calleeId in data.memberUids
+          ) ||
+          (
+            groupCall &&
+            data.memberUids.size() >= 2 && data.memberUids.size() <= 50 &&
+            data.calleeId == 'GROUP'
+          )
+        ) &&
         data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 30 &&
         data.callerAvatarBase64 is string && data.callerAvatarBase64.size() <= 240000 &&
-        data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 30 &&
+        data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 60 &&
         data.calleeAvatarBase64 is string && data.calleeAvatarBase64.size() <= 240000 &&
         data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 64 &&
         data.channelName.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -141,6 +233,177 @@ service cloud.firestore {
         data.startedClientMs is int && data.startedClientMs >= 0 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function canUpdateRoom() {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      let changed = inc.diff(ext).affectedKeys();
+      let group = isGroupRoom(ext);
+      let isMem = request.auth.uid in ext.memberUids;
+      let admin = isRoomAdmin(ext);
+      let sameMembers = inc.memberUids == ext.memberUids;
+      let canMsg = admin || !('onlyAdminsCanMessage' in ext && ext.onlyAdminsCanMessage == true);
+      let canEdit = admin || !('onlyAdminsCanEditInfo' in ext && ext.onlyAdminsCanEditInfo == true);
+      let canAdd = admin || !('onlyAdminsCanAddMembers' in ext && ext.onlyAdminsCanAddMembers == true);
+      return inc.creatorId == ext.creatorId &&
+        inc.createdAt == ext.createdAt &&
+        (!('roomType' in ext) ? !('roomType' in inc) || inc.roomType == 'DM' : inc.roomType == ext.roomType) &&
+        (
+          group
+            ? (
+                isMem
+                  ? (
+                      (sameMembers && changed.hasOnly(['lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt']) &&
+                        (canMsg || inc.lastMessageType == 'SYSTEM')) ||
+                      (sameMembers && canEdit && changed.hasOnly(['pinnedMessageId', 'updatedAt'])) ||
+                      (sameMembers && canEdit && changed.hasOnly(['groupName', 'groupDescription', 'groupAvatarBase64', 'updatedAt'])) ||
+                      (sameMembers && admin && inc.adminUids.size() >= 1 && changed.hasOnly([
+                        'adminUids', 'onlyAdminsCanMessage', 'onlyAdminsCanEditInfo',
+                        'onlyAdminsCanAddMembers', 'inviteCode', 'inviteEnabled', 'updatedAt'
+                      ])) ||
+                      (admin && changed.hasOnly([
+                        'memberUids', 'adminUids',
+                        'lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt'
+                      ])) ||
+                      (canAdd && inc.memberUids.hasAll(ext.memberUids) && changed.hasOnly([
+                        'memberUids',
+                        'lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt'
+                      ])) ||
+                      (!(request.auth.uid in inc.memberUids) &&
+                        (admin || inc.adminUids == ext.adminUids) &&
+                        ext.memberUids.hasAll(inc.memberUids) &&
+                        inc.memberUids.size() == ext.memberUids.size() - 1 &&
+                        changed.hasOnly([
+                          'memberUids', 'adminUids',
+                          'lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt'
+                        ]))
+                    )
+                  : (
+                      'inviteEnabled' in ext && ext.inviteEnabled == true &&
+                      'inviteCode' in ext && isValidInviteCode(ext.inviteCode) &&
+                      request.auth.uid in inc.memberUids &&
+                      inc.memberUids.hasAll(ext.memberUids) &&
+                      inc.memberUids.size() == ext.memberUids.size() + 1 &&
+                      changed.hasOnly([
+                        'memberUids',
+                        'lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt'
+                      ]) &&
+                      exists(/databases/$(database)/documents/groupInvites/$(ext.inviteCode))
+                    )
+              )
+            : (
+                isMem && sameMembers && (
+                  changed.hasOnly(['lastMessageCipher', 'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt']) ||
+                  changed.hasOnly(['pinnedMessageId', 'updatedAt']) ||
+                  changed.hasOnly(['blockedBy', 'updatedAt'])
+                )
+              )
+        ) &&
+        isValidRoom(inc);
+    }
+
+    function canUpdateMessage(roomId) {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      let changed = inc.diff(ext).affectedKeys();
+      let room = roomDoc(roomId).data;
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+        request.auth.uid in room.memberUids &&
+        isValidMessage(inc) &&
+        inc.authorUid == ext.authorUid &&
+        inc.senderId == ext.senderId &&
+        inc.memberUids == ext.memberUids &&
+        inc.clientTimeMs == ext.clientTimeMs &&
+        inc.createdAt == ext.createdAt &&
+        (
+          (
+            changed.hasOnly(['reactions', 'starredBy', 'hiddenFor', 'updatedAt']) &&
+            (!changed.hasAny(['reactions']) || inc.reactions.diff(ext.reactions).affectedKeys().hasOnly([request.auth.uid]))
+          ) ||
+          (
+            ext.type == 'POLL' && ext.deleted == false &&
+            !('pollClosed' in ext && ext.pollClosed == true) &&
+            changed.hasOnly(['pollVotes', 'updatedAt']) &&
+            (!('pollVotes' in ext)
+              ? inc.pollVotes.keys().hasOnly([request.auth.uid])
+              : inc.pollVotes.diff(ext.pollVotes).affectedKeys().hasOnly([request.auth.uid]))
+          ) ||
+          (
+            ext.senderId == request.auth.uid &&
+            changed.hasOnly([
+              'text', 'mediaPayload', 'type', 'reactions', 'starredBy', 'pollClosed', 'edited', 'deleted', 'updatedAt'
+            ])
+          ) ||
+          (
+            isGroupRoom(room) && isRoomAdmin(room) &&
+            (
+              (inc.deleted == true && inc.text == '' && inc.mediaPayload == '' && inc.reactions.size() == 0 &&
+                changed.hasOnly([
+                  'text', 'mediaPayload', 'type', 'reactions', 'starredBy', 'edited', 'deleted', 'updatedAt'
+                ])) ||
+              (ext.type == 'POLL' && inc.pollClosed == true && changed.hasOnly(['pollClosed', 'updatedAt']))
+            )
+          )
+        );
+    }
+
+    function canUpdateCall() {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      let changed = inc.diff(ext).affectedKeys();
+      let groupCall = isGroupCall(ext);
+      return isValidCall(inc) &&
+        request.auth.uid in ext.memberUids &&
+        !(ext.status in ['DECLINED', 'ENDED', 'MISSED']) &&
+        inc.roomId == ext.roomId &&
+        inc.callerId == ext.callerId &&
+        inc.calleeId == ext.calleeId &&
+        inc.memberUids == ext.memberUids &&
+        inc.callerName == ext.callerName &&
+        inc.callerAvatarBase64 == ext.callerAvatarBase64 &&
+        inc.calleeName == ext.calleeName &&
+        inc.calleeAvatarBase64 == ext.calleeAvatarBase64 &&
+        inc.channelName == ext.channelName &&
+        inc.callType == ext.callType &&
+        inc.startedClientMs == ext.startedClientMs &&
+        inc.createdAt == ext.createdAt &&
+        (
+          (
+            !groupCall &&
+            (
+              (ext.status == 'RINGING' && request.auth.uid == ext.calleeId && inc.status == 'RINGING' &&
+                inc.ringedAtMs is int && inc.ringedAtMs > 0 &&
+                inc.answeredAtMs == ext.answeredAtMs && inc.endedAtMs == ext.endedAtMs &&
+                changed.hasOnly(['ringedAtMs', 'updatedAt'])) ||
+              (ext.status == 'RINGING' && request.auth.uid == ext.calleeId && inc.status == 'ACCEPTED' &&
+                changed.hasOnly(['status', 'answeredAtMs', 'updatedAt'])) ||
+              (ext.status == 'RINGING' && request.auth.uid == ext.calleeId && inc.status == 'DECLINED' &&
+                changed.hasOnly(['status', 'endedAtMs', 'updatedAt'])) ||
+              (ext.status == 'RINGING' && request.auth.uid == ext.callerId && inc.status in ['ENDED', 'MISSED'] &&
+                changed.hasOnly(['status', 'endedAtMs', 'updatedAt'])) ||
+              (ext.status == 'ACCEPTED' && inc.status == 'ENDED' &&
+                changed.hasOnly(['status', 'endedAtMs', 'updatedAt']))
+            )
+          ) ||
+          (
+            groupCall &&
+            (
+              (ext.status == 'RINGING' && request.auth.uid != ext.callerId && inc.status == 'RINGING' &&
+                inc.ringedAtMs is int && inc.ringedAtMs > 0 &&
+                changed.hasOnly(['ringedAtMs', 'updatedAt'])) ||
+              (ext.status in ['RINGING', 'ACCEPTED'] && inc.status == 'ACCEPTED' &&
+                request.auth.uid in inc.activeParticipantUids &&
+                changed.hasOnly(['status', 'answeredAtMs', 'activeParticipantUids', 'updatedAt'])) ||
+              (ext.status == 'RINGING' && request.auth.uid == ext.callerId && inc.status in ['ENDED', 'MISSED'] &&
+                changed.hasOnly(['status', 'endedAtMs', 'activeParticipantUids', 'updatedAt'])) ||
+              (ext.status == 'ACCEPTED' && inc.status in ['ACCEPTED', 'ENDED'] &&
+                !(request.auth.uid in inc.activeParticipantUids) &&
+                changed.hasOnly(['status', 'endedAtMs', 'activeParticipantUids', 'updatedAt']))
+            )
+          )
+        );
     }
 
     match /users/{userId} {
@@ -204,6 +467,55 @@ service cloud.firestore {
         existing().userId == request.auth.uid;
     }
 
+    match /groupInvites/{inviteCode} {
+      // Exact invite-code lookup only; never allow listing/scraping invites.
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() && isValidInviteCode(inviteCode) &&
+        incoming().inviteCode == inviteCode &&
+        incoming().creatorId == request.auth.uid &&
+        incoming().keys().hasAll([
+          'inviteCode', 'roomId', 'creatorId', 'groupName', 'groupDescription',
+          'groupAvatarBase64', 'memberCount', 'inviteWrappedKey', 'enabled',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'inviteCode', 'roomId', 'creatorId', 'groupName', 'groupDescription',
+          'groupAvatarBase64', 'memberCount', 'inviteWrappedKey', 'enabled',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidGroupInvite(incoming()) &&
+        exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) &&
+        isGroupRoom(roomDoc(incoming().roomId).data) &&
+        isRoomAdmin(roomDoc(incoming().roomId).data);
+
+      allow update: if isSignedIn() && isValidInviteCode(inviteCode) &&
+        isValidGroupInvite(incoming()) &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().roomId == existing().roomId &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().createdAt == existing().createdAt &&
+        exists(/databases/$(database)/documents/rooms/$(existing().roomId)) &&
+        isRoomMemberByParent(existing().roomId) &&
+        (
+          (
+            isRoomAdmin(roomDoc(existing().roomId).data) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'groupName', 'groupDescription', 'groupAvatarBase64',
+              'memberCount', 'inviteWrappedKey', 'enabled', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) &&
+        exists(/databases/$(database)/documents/rooms/$(existing().roomId)) &&
+        isRoomAdmin(roomDoc(existing().roomId).data);
+    }
+
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidId(roomId) &&
         (resource == null || request.auth.uid in existing().memberUids);
@@ -219,30 +531,38 @@ service cloud.firestore {
           'lastMessageTimeMs', 'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'creatorId', 'memberUids', 'pinnedMessageId', 'blockedBy',
+          'creatorId', 'roomType', 'groupName', 'groupDescription', 'groupAvatarBase64',
+          'memberUids', 'adminUids', 'onlyAdminsCanMessage', 'onlyAdminsCanEditInfo',
+          'onlyAdminsCanAddMembers', 'inviteCode', 'inviteEnabled',
+          'pinnedMessageId', 'blockedBy',
           'lastMessageCipher', 'lastMessageType', 'lastMessageSenderId',
           'lastMessageTimeMs', 'createdAt', 'updatedAt'
         ]) &&
         isValidRoom(incoming()) &&
-        exists(/databases/$(database)/documents/users/$(incoming().memberUids[0])) &&
-        exists(/databases/$(database)/documents/users/$(incoming().memberUids[1]));
+        (
+          (
+            !isGroupRoom(incoming()) &&
+            exists(/databases/$(database)/documents/users/$(incoming().memberUids[0])) &&
+            exists(/databases/$(database)/documents/users/$(incoming().memberUids[1]))
+          ) ||
+          (
+            isGroupRoom(incoming()) &&
+            request.auth.uid in incoming().adminUids &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          )
+        );
 
-      allow update: if isSignedIn() && isValidId(roomId) &&
-        request.auth.uid in existing().memberUids &&
-        isValidRoom(incoming()) &&
-        incoming().creatorId == existing().creatorId &&
-        incoming().memberUids == existing().memberUids &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'pinnedMessageId', 'blockedBy', 'lastMessageCipher',
-          'lastMessageType', 'lastMessageSenderId', 'lastMessageTimeMs', 'updatedAt'
-        ]);
+      allow update: if isSignedIn() && isValidId(roomId) && canUpdateRoom();
 
       allow delete: if isSignedIn() && isValidId(roomId) &&
-        request.auth.uid in existing().memberUids;
+        (
+          (!isGroupRoom(existing()) && request.auth.uid in existing().memberUids) ||
+          (isGroupRoom(existing()) && (isRoomAdmin(existing()) ||
+            (request.auth.uid in existing().memberUids && existing().memberUids.size() <= 1)))
+        );
 
       match /members/{memberId} {
-        allow get: if isValidId(memberId) && isRoomMemberByParent(roomId);
+        allow get, list: if isValidId(roomId) && isRoomMemberByParent(roomId);
 
         allow create: if isValidId(memberId) && isSignedIn() &&
           isRoomMemberByParent(roomId) &&
@@ -255,23 +575,44 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'userId', 'displayName', 'phoneLabel', 'avatarBase64', 'e2eePublicKey',
+            'role', 'encryptedGroupKey',
             'online', 'typing', 'lastSeenMs', 'deliveredMs', 'readMs',
             'sendReadReceipts', 'createdAt', 'updatedAt'
           ]) &&
           isValidMember(incoming());
 
-        allow update: if isValidId(memberId) && isOwner(memberId) &&
+        allow update: if isValidId(memberId) &&
           isRoomMemberByParent(roomId) &&
           isValidMember(incoming()) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'phoneLabel', 'avatarBase64', 'e2eePublicKey',
-            'online', 'typing', 'lastSeenMs', 'deliveredMs', 'readMs',
-            'sendReadReceipts', 'updatedAt'
-          ]);
+          (
+            (
+              isOwner(memberId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'phoneLabel', 'avatarBase64', 'e2eePublicKey',
+                'encryptedGroupKey',
+                'online', 'typing', 'lastSeenMs', 'deliveredMs', 'readMs',
+                'sendReadReceipts', 'updatedAt'
+              ])
+            ) ||
+            (
+              isGroupRoom(roomDoc(roomId).data) &&
+              isRoomAdmin(roomDoc(roomId).data) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'role', 'encryptedGroupKey', 'updatedAt'
+              ])
+            )
+          );
 
-        allow delete: if isValidId(memberId) && isOwner(memberId);
+        allow delete: if isValidId(memberId) && (
+          isOwner(memberId) ||
+          (
+            exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+            isGroupRoom(roomDoc(roomId).data) &&
+            isRoomAdmin(roomDoc(roomId).data)
+          )
+        );
       }
 
       match /messages/{messageId} {
@@ -288,6 +629,10 @@ service cloud.firestore {
           incoming().senderId == request.auth.uid &&
           request.auth.uid in incoming().memberUids &&
           incoming().memberUids == roomDoc(roomId).data.memberUids &&
+          (
+            canSendInRoom(roomDoc(roomId).data) ||
+            incoming().type == 'SYSTEM'
+          ) &&
           incoming().keys().hasAll([
             'authorUid', 'senderId', 'memberUids', 'type', 'text', 'mediaPayload',
             'mediaDurationMs', 'replyToId', 'reactions', 'starredBy', 'hiddenFor',
@@ -295,32 +640,20 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'authorUid', 'senderId', 'memberUids', 'type', 'text', 'mediaPayload',
-            'mediaDurationMs', 'replyToId', 'reactions', 'starredBy', 'hiddenFor',
+            'mediaDurationMs', 'replyToId', 'reactions', 'pollVotes', 'pollClosed',
+            'starredBy', 'hiddenFor',
             'deleted', 'edited', 'clientTimeMs', 'createdAt', 'updatedAt'
           ]) &&
           isValidMessage(incoming());
 
-        allow update: if isValidId(messageId) &&
-          isRoomMemberByParent(roomId) &&
-          isValidMessage(incoming()) &&
-          incoming().authorUid == existing().authorUid &&
-          incoming().senderId == existing().senderId &&
-          incoming().memberUids == existing().memberUids &&
-          incoming().clientTimeMs == existing().clientTimeMs &&
-          incoming().createdAt == existing().createdAt &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'hiddenFor', 'updatedAt']) ||
-            (
-              existing().senderId == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'text', 'mediaPayload', 'type', 'reactions', 'starredBy', 'edited', 'deleted', 'updatedAt'
-              ])
-            )
-          );
+        allow update: if isValidId(messageId) && canUpdateMessage(roomId);
 
         allow delete: if isValidId(messageId) &&
           isRoomMemberByParent(roomId) &&
-          existing().senderId == request.auth.uid;
+          (
+            existing().senderId == request.auth.uid ||
+            (isGroupRoom(roomDoc(roomId).data) && isRoomAdmin(roomDoc(roomId).data))
+          );
       }
     }
 
@@ -341,7 +674,8 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'roomId', 'callerId', 'calleeId', 'memberUids',
+          'roomId', 'callerId', 'calleeId', 'callScope', 'groupName',
+          'memberUids', 'activeParticipantUids',
           'callerName', 'callerAvatarBase64', 'calleeName', 'calleeAvatarBase64',
           'channelName', 'callType', 'status',
           'ringedAtMs', 'answeredAtMs', 'endedAtMs', 'startedClientMs',
@@ -352,57 +686,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) &&
         incoming().memberUids == roomDoc(incoming().roomId).data.memberUids;
 
-      allow update: if isSignedIn() && isValidId(callId) &&
-        isValidCall(incoming()) &&
-        request.auth.uid in existing().memberUids &&
-        !(existing().status in ['DECLINED', 'ENDED', 'MISSED']) &&
-        incoming().roomId == existing().roomId &&
-        incoming().callerId == existing().callerId &&
-        incoming().calleeId == existing().calleeId &&
-        incoming().memberUids == existing().memberUids &&
-        incoming().callerName == existing().callerName &&
-        incoming().callerAvatarBase64 == existing().callerAvatarBase64 &&
-        incoming().calleeName == existing().calleeName &&
-        incoming().calleeAvatarBase64 == existing().calleeAvatarBase64 &&
-        incoming().channelName == existing().channelName &&
-        incoming().callType == existing().callType &&
-        incoming().startedClientMs == existing().startedClientMs &&
-        incoming().createdAt == existing().createdAt &&
-        (
-          (
-            existing().status == 'RINGING' &&
-            request.auth.uid == existing().calleeId &&
-            incoming().status == 'RINGING' &&
-            incoming().ringedAtMs is int &&
-            incoming().ringedAtMs > 0 &&
-            incoming().answeredAtMs == existing().answeredAtMs &&
-            incoming().endedAtMs == existing().endedAtMs &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['ringedAtMs', 'updatedAt'])
-          ) ||
-          (
-            existing().status == 'RINGING' &&
-            request.auth.uid == existing().calleeId &&
-            incoming().status == 'ACCEPTED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answeredAtMs', 'updatedAt'])
-          ) ||
-          (
-            existing().status == 'RINGING' &&
-            request.auth.uid == existing().calleeId &&
-            incoming().status == 'DECLINED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
-          ) ||
-          (
-            existing().status == 'RINGING' &&
-            request.auth.uid == existing().callerId &&
-            incoming().status in ['ENDED', 'MISSED'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
-          ) ||
-          (
-            existing().status == 'ACCEPTED' &&
-            incoming().status == 'ENDED' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAtMs', 'updatedAt'])
-          )
-        );
+      allow update: if isSignedIn() && isValidId(callId) && canUpdateCall();
 
       allow delete: if isSignedIn() && isValidId(callId) &&
         existing().callerId == request.auth.uid;

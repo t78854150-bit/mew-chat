@@ -63,7 +63,7 @@ fun SearchScreen(
 ) {
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val myMember by viewModel.myMember.collectAsStateWithLifecycle()
-    val partnerMember by viewModel.partnerMember.collectAsStateWithLifecycle()
+    val membersMap by viewModel.membersMap.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
     var starredOnly by remember { mutableStateOf(false) }
@@ -73,16 +73,24 @@ fun SearchScreen(
         val q = query.trim().lowercase()
         val now = System.currentTimeMillis()
         allMessages.asReversed().filter { msg ->
+            val type = msg.resolvedType()
+            val matchesQuery = q.isEmpty() || when (type) {
+                MessageType.TEXT -> msg.text.lowercase().contains(q)
+                MessageType.POLL -> (msg.parsePoll()?.question?.lowercase()?.contains(q) == true) ||
+                    msg.parsePoll()?.options?.any { it.lowercase().contains(q) } == true
+                MessageType.IMAGE -> msg.text.lowercase().contains(q)
+                else -> false
+            }
             !msg.deleted &&
+                type != MessageType.SYSTEM &&
                 viewModel.currentUserId !in msg.hiddenFor &&
                 !msg.isExpiredAt(now) &&
                 (!starredOnly || viewModel.currentUserId in msg.starredBy) &&
-                (q.isEmpty() || (msg.resolvedType() == MessageType.TEXT && msg.text.lowercase().contains(q)))
+                matchesQuery
         }
     }
 
     val myName = myMember?.displayName?.ifBlank { "Me" } ?: "Me"
-    val partnerName = partnerMember?.displayName?.ifBlank { "Friend" } ?: "Friend"
 
     Scaffold(
         topBar = {
@@ -161,7 +169,8 @@ fun SearchScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(results, key = { it.id }) { msg ->
-                            val who = if (msg.senderId == viewModel.currentUserId) myName else partnerName
+                            val who = if (msg.senderId == viewModel.currentUserId) myName
+                            else membersMap[msg.senderId]?.displayName?.ifBlank { "Friend" } ?: "Friend"
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()

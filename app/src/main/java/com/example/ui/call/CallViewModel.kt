@@ -14,11 +14,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.call.AgoraCallEngine
 import com.example.call.AgoraTokenGenerator
+import com.example.call.RemoteParticipantState
 import com.example.data.CallRepository
 import com.example.data.CallSession
 import com.example.data.CallStatus
 import com.example.data.CallType
 import com.example.data.ChatRepository
+import com.example.data.RoomMember
 import com.example.data.UserAccount
 import com.example.notifications.AppVisibilityTracker
 import com.example.notifications.IncomingCallService
@@ -44,6 +46,14 @@ data class OutgoingCallRequest(
     val callType: CallType
 )
 
+data class OutgoingGroupCallRequest(
+    val roomId: String,
+    val groupName: String,
+    val groupAvatarBase64: String,
+    val memberUids: List<String>,
+    val callType: CallType
+)
+
 class CallViewModel(
     private val callRepo: CallRepository,
     private val chatRepo: ChatRepository,
@@ -56,6 +66,12 @@ class CallViewModel(
 
     private val _activeCall = MutableStateFlow<CallSession?>(null)
     val activeCall: StateFlow<CallSession?> = _activeCall.asStateFlow()
+
+    private val _liveRoomCalls = MutableStateFlow<Map<String, CallSession>>(emptyMap())
+    val liveRoomCalls: StateFlow<Map<String, CallSession>> = _liveRoomCalls.asStateFlow()
+
+    private val _groupCallMembersByAgoraUid = MutableStateFlow<Map<Int, RoomMember>>(emptyMap())
+    val groupCallMembersByAgoraUid: StateFlow<Map<Int, RoomMember>> = _groupCallMembersByAgoraUid.asStateFlow()
 
     private val _isMuted = MutableStateFlow(false)
     val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
@@ -78,10 +94,12 @@ class CallViewModel(
     val remoteAudioMuted: StateFlow<Boolean> = agoraEngine.remoteAudioMuted
     val localSpeaking: StateFlow<Boolean> = agoraEngine.localSpeaking
     val remoteSpeaking: StateFlow<Boolean> = agoraEngine.remoteSpeaking
+    val remoteParticipants: StateFlow<Map<Int, RemoteParticipantState>> = agoraEngine.remoteParticipants
     val agoraError: StateFlow<String?> = agoraEngine.engineError
 
     private val dismissedCallIds = mutableSetOf<String>()
     private val markedRingedIds = mutableSetOf<String>()
+    private var loadedMembersForCallId: String? = null
     private var pendingAutoAcceptCallId: String? = null
     private var joinedCallId: String? = null
     private var ringtone: Ringtone? = null
@@ -102,17 +120,44 @@ class CallViewModel(
                 }
                 .collect { calls ->
                     val now = System.currentTimeMillis()
-                    val current = _activeCall.value
+                    val activeByRoom = calls
+                        .filter { c ->
+                            when (c.resolvedStatus()) {
+                                CallStatus.ACCEPTED -> true
+                                CallStatus.RINGING -> (now - c.startedClientMs) < STALE_RING_AGE_MS
+                                CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED -> false
+                            }
+                        }
+                        .groupBy { it.roomId }
+                        .mapValuesNotNull { (_, list) -> list.maxByOrNull { it.startedClientMs } }
+                    _liveRoomCalls.value = activeByRoom
 
+                    val current = _activeCall.value
                     val tracked = current?.let { cur -> calls.firstOrNull { it.id == cur.id } }
                     if (tracked != null) {
+                        val leftGroupCall = tracked.isGroupCall() &&
+                            (tracked.id in dismissedCallIds ||
+                                (tracked.resolvedStatus() == CallStatus.ACCEPTED &&
+                                    currentUserId !in tracked.activeParticipantUids &&
+                                    pendingAutoAcceptCallId != tracked.id))
+                        if (leftGroupCall) {
+                            cleanupSessionMedia()
+                            _activeCall.value = null
+                            return@collect
+                        }
                         handleTrackedCallUpdate(tracked)
                         return@collect
                     }
 
                     val liveCall = calls.firstOrNull { c ->
                         c.id !in dismissedCallIds && when (c.resolvedStatus()) {
-                            CallStatus.ACCEPTED -> true
+                            CallStatus.ACCEPTED -> {
+                                if (c.isGroupCall()) {
+                                    currentUserId in c.activeParticipantUids || pendingAutoAcceptCallId == c.id
+                                } else {
+                                    true
+                                }
+                            }
                             CallStatus.RINGING -> (now - c.startedClientMs) < STALE_RING_AGE_MS
                             CallStatus.DECLINED, CallStatus.ENDED, CallStatus.MISSED -> false
                         }
@@ -129,7 +174,32 @@ class CallViewModel(
     }
 
     private fun handleTrackedCallUpdate(call: CallSession) {
+        if (call.isGroupCall() &&
+            call.resolvedStatus() == CallStatus.ACCEPTED &&
+            currentUserId !in call.activeParticipantUids &&
+            pendingAutoAcceptCallId != call.id
+        ) {
+            IncomingCallService.stop(appContext, call.id)
+            cleanupSessionMedia()
+            if (_activeCall.value?.id == call.id) {
+                _activeCall.value = null
+            }
+            return
+        }
+
         _activeCall.value = call
+        if (call.isGroupCall() && loadedMembersForCallId != call.id) {
+            loadedMembersForCallId = call.id
+            viewModelScope.launch {
+                val members = runCatching { chatRepo.fetchRoomMembersOnce(call.roomId) }.getOrNull().orEmpty()
+                if (members.isNotEmpty()) {
+                    _groupCallMembersByAgoraUid.value = members.associateBy {
+                        AgoraTokenGenerator.uidToAgoraInt(it.userId)
+                    }
+                }
+            }
+        }
+
         val isCaller = call.callerId == currentUserId
         val isVideo = call.resolvedType() == CallType.VIDEO
 
@@ -160,11 +230,16 @@ class CallViewModel(
                         }
                     } else {
                         stopIncomingRingtone()
+                        val displayCaller = if (call.isGroupCall()) {
+                            "${call.callerName} (${call.groupName.ifBlank { "Group" }})"
+                        } else {
+                            call.callerName
+                        }
                         IncomingCallService.startRinging(
                             context = appContext,
                             callId = call.id,
                             roomId = call.roomId,
-                            callerName = call.callerName,
+                            callerName = displayCaller,
                             callType = call.resolvedType()
                         )
                     }
@@ -196,6 +271,8 @@ class CallViewModel(
                     if (_activeCall.value?.id == call.id) {
                         _activeCall.value = null
                         _callDurationSec.value = 0L
+                        _groupCallMembersByAgoraUid.value = emptyMap()
+                        loadedMembersForCallId = null
                     }
                 }
             }
@@ -267,12 +344,99 @@ class CallViewModel(
         }
     }
 
+    fun initiateGroupCall(request: OutgoingGroupCallRequest) {
+        if (!AgoraTokenGenerator.isConfigured()) {
+            _statusBanner.value = "Agora App ID is not configured yet."
+            return
+        }
+        val existing = _activeCall.value
+        if (existing != null && !existing.isTerminal()) {
+            _statusBanner.value = "A call is already active"
+            return
+        }
+        val existingLiveRoomCall = _liveRoomCalls.value[request.roomId]
+        if (existingLiveRoomCall != null && !existingLiveRoomCall.isTerminal()) {
+            joinOngoingGroupCall(existingLiveRoomCall)
+            return
+        }
+
+        viewModelScope.launch {
+            val room = chatRepo.fetchRoomOnce(request.roomId)
+            val members = (room?.memberUids?.takeIf { it.size >= 2 } ?: request.memberUids).distinct()
+            if (members.size < 2 || currentUserId !in members) {
+                _statusBanner.value = "Add at least 1 other member to start a group call"
+                return@launch
+            }
+            val myAcc = myAccountProvider()
+            val myName = myAcc?.displayName?.ifBlank { myAcc.phoneNumber }.orEmpty().ifBlank { "Me" }
+            val myAvatar = myAcc?.avatarBase64.orEmpty()
+
+            callRepo.startGroupCall(
+                roomId = request.roomId,
+                memberUids = members,
+                callerName = myName,
+                callerAvatarBase64 = myAvatar,
+                groupName = request.groupName,
+                groupAvatarBase64 = request.groupAvatarBase64,
+                callType = request.callType
+            ).onSuccess { session ->
+                handleTrackedCallUpdate(session)
+                val pushLabel = "$myName • ${session.groupName.ifBlank { "Group" }}"
+                members.filter { it != currentUserId }.forEach { recipientUid ->
+                    viewModelScope.launch {
+                        PushTriggerClient.sendCallPush(
+                            roomId = session.roomId,
+                            recipientUid = recipientUid,
+                            senderName = pushLabel,
+                            callId = session.id,
+                            callType = request.callType,
+                            channelName = session.channelName
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Couldn't start group call"
+            }
+        }
+    }
+
+    fun joinOngoingGroupCall(call: CallSession) {
+        if (!AgoraTokenGenerator.isConfigured()) {
+            _statusBanner.value = "Agora App ID is not configured yet."
+            return
+        }
+        val existing = _activeCall.value
+        if (existing != null && !existing.isTerminal() && existing.id != call.id) {
+            _statusBanner.value = "A call is already active"
+            return
+        }
+        dismissedCallIds.remove(call.id)
+        IncomingCallService.stop(appContext, call.id)
+        stopIncomingRingtone()
+
+        viewModelScope.launch {
+            callRepo.joinGroupCall(call.id, call.activeParticipantUids).onSuccess {
+                val joinedSession = call.copy(
+                    status = CallStatus.ACCEPTED.name,
+                    answeredAtMs = if (call.answeredAtMs > 0L) call.answeredAtMs else System.currentTimeMillis(),
+                    activeParticipantUids = (call.activeParticipantUids + currentUserId).distinct()
+                )
+                handleTrackedCallUpdate(joinedSession)
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Couldn't join group call"
+            }
+        }
+    }
+
+    private fun isIncomingTarget(call: CallSession): Boolean =
+        call.callerId != currentUserId && (call.isGroupCall() || call.calleeId == currentUserId)
+
     fun acceptCallById(callId: String) {
         if (callId.isBlank()) return
         IncomingCallService.stop(appContext, callId)
         val current = _activeCall.value
         if (current != null && current.id == callId) {
-            if (current.calleeId == currentUserId && current.resolvedStatus() == CallStatus.RINGING) {
+            if (isIncomingTarget(current) && current.resolvedStatus() == CallStatus.RINGING) {
                 acceptIncomingCall()
             }
         } else {
@@ -282,11 +446,16 @@ class CallViewModel(
 
     fun acceptIncomingCall() {
         val call = _activeCall.value ?: return
-        if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
+        if (!isIncomingTarget(call) || call.resolvedStatus() != CallStatus.RINGING) return
         IncomingCallService.stop(appContext, call.id)
         stopIncomingRingtone()
         viewModelScope.launch {
-            callRepo.acceptCall(call.id).onFailure { err ->
+            val res = if (call.isGroupCall()) {
+                callRepo.joinGroupCall(call.id, call.activeParticipantUids)
+            } else {
+                callRepo.acceptCall(call.id)
+            }
+            res.onFailure { err ->
                 _statusBanner.value = err.localizedMessage ?: "Couldn't answer call"
             }
         }
@@ -294,12 +463,17 @@ class CallViewModel(
 
     fun declineIncomingCall() {
         val call = _activeCall.value ?: return
-        if (call.calleeId != currentUserId || call.resolvedStatus() != CallStatus.RINGING) return
+        if (!isIncomingTarget(call) || call.resolvedStatus() != CallStatus.RINGING) return
         IncomingCallService.stop(appContext, call.id)
         stopAllTones()
         dismissedCallIds.add(call.id)
-        viewModelScope.launch {
-            callRepo.declineCall(call.id)
+        if (call.isGroupCall()) {
+            _activeCall.value = null
+            _callDurationSec.value = 0L
+        } else {
+            viewModelScope.launch {
+                callRepo.declineCall(call.id)
+            }
         }
     }
 
@@ -319,22 +493,37 @@ class CallViewModel(
                 status == CallStatus.RINGING && call.callerId == currentUserId -> {
                     callRepo.cancelOrMissRingingCall(call.id, asMissed = false)
                     val myName = myAccountProvider()?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
-                    PushTriggerClient.sendCallCancelPush(
-                        roomId = call.roomId,
-                        recipientUid = call.calleeId,
-                        senderName = myName,
-                        callId = call.id
-                    )
+                    val recipients = if (call.isGroupCall()) {
+                        call.memberUids.filter { it != currentUserId }
+                    } else {
+                        listOf(call.calleeId)
+                    }
+                    recipients.forEach { recipientUid ->
+                        PushTriggerClient.sendCallCancelPush(
+                            roomId = call.roomId,
+                            recipientUid = recipientUid,
+                            senderName = myName,
+                            callId = call.id
+                        )
+                    }
                 }
-                status == CallStatus.RINGING && call.calleeId == currentUserId -> {
-                    callRepo.declineCall(call.id)
+                status == CallStatus.RINGING && isIncomingTarget(call) -> {
+                    if (!call.isGroupCall()) {
+                        callRepo.declineCall(call.id)
+                    }
                 }
                 status == CallStatus.ACCEPTED -> {
-                    callRepo.endAcceptedCall(call.id)
+                    if (call.isGroupCall()) {
+                        callRepo.leaveGroupCall(call.id, call.activeParticipantUids)
+                    } else {
+                        callRepo.endAcceptedCall(call.id)
+                    }
                 }
             }
             _activeCall.value = null
             _callDurationSec.value = 0L
+            _groupCallMembersByAgoraUid.value = emptyMap()
+            loadedMembersForCallId = null
         }
     }
 
@@ -395,12 +584,19 @@ class CallViewModel(
             ) {
                 callRepo.cancelOrMissRingingCall(call.id, asMissed = true)
                 val myName = myAccountProvider()?.displayName?.ifBlank { "Mew Friend" } ?: "Mew Friend"
-                PushTriggerClient.sendCallCancelPush(
-                    roomId = call.roomId,
-                    recipientUid = call.calleeId,
-                    senderName = myName,
-                    callId = call.id
-                )
+                val recipients = if (current.isGroupCall()) {
+                    current.memberUids.filter { it != currentUserId }
+                } else {
+                    listOf(current.calleeId)
+                }
+                recipients.forEach { recipientUid ->
+                    PushTriggerClient.sendCallCancelPush(
+                        roomId = current.roomId,
+                        recipientUid = recipientUid,
+                        senderName = myName,
+                        callId = current.id
+                    )
+                }
             }
         }
     }
@@ -487,10 +683,21 @@ class CallViewModel(
         agoraEngine.destroy()
         joinedCallId = null
         _callDurationSec.value = 0L
+        _groupCallMembersByAgoraUid.value = emptyMap()
+        loadedMembersForCallId = null
     }
 
     override fun onCleared() {
         super.onCleared()
         cleanupSessionMedia()
     }
+}
+
+private inline fun <K, V, R : Any> Map<K, V>.mapValuesNotNull(transform: (Map.Entry<K, V>) -> R?): Map<K, R> {
+    val out = LinkedHashMap<K, R>()
+    for (entry in entries) {
+        val v = transform(entry)
+        if (v != null) out[entry.key] = v
+    }
+    return out
 }

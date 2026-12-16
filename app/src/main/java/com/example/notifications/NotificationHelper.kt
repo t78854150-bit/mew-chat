@@ -182,7 +182,10 @@ object NotificationHelper {
         partnerName: String,
         partnerAvatarBase64: String,
         messages: List<ChatMessage>,
-        discreet: Boolean
+        discreet: Boolean,
+        isGroup: Boolean = false,
+        groupTitle: String = "",
+        senderMembers: Map<String, com.example.data.RoomMember> = emptyMap()
     ) {
         if (messages.isEmpty()) return
         val batchMaxTs = messages.maxOfOrNull { it.clientTimeMs } ?: 0L
@@ -207,6 +210,7 @@ object NotificationHelper {
         }
         val channelId = if (isUrgent) CHANNEL_URGENT else CHANNEL_MESSAGES
 
+        val conversationTitle = if (isGroup && groupTitle.isNotBlank()) groupTitle else partnerName.ifBlank { "Friend" }
         val avatarBitmap = MediaUtils.decodeBase64Bitmap(partnerAvatarBase64)
         val partnerPerson = Person.Builder()
             .setName(partnerName.ifBlank { "Friend" })
@@ -232,11 +236,12 @@ object NotificationHelper {
             NotificationCompat.BigPictureStyle()
                 .bigPicture(latestPhotoBitmap)
                 .bigLargeIcon(avatarBitmap)
-                .setBigContentTitle(partnerName.ifBlank { "Friend" })
+                .setBigContentTitle(conversationTitle)
                 .setSummaryText(if (caption.isNotBlank()) caption else "Sent a photo")
         } else {
             NotificationCompat.MessagingStyle(mePerson)
-                .setConversationTitle(partnerName)
+                .setConversationTitle(conversationTitle)
+                .setGroupConversation(isGroup)
                 .also { msgStyle ->
                     if (discreet) {
                         val latestTs = latestMsg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -247,17 +252,29 @@ object NotificationHelper {
                         )
                     } else {
                         messages.takeLast(5).forEach { msg ->
+                            val senderMember = senderMembers[msg.senderId]
+                            val senderPerson = if (isGroup && senderMember != null) {
+                                val senderBmp = MediaUtils.decodeBase64Bitmap(senderMember.avatarBase64)
+                                Person.Builder()
+                                    .setName(senderMember.displayName.ifBlank { "Member" })
+                                    .apply { if (senderBmp != null) setIcon(IconCompat.createWithBitmap(senderBmp)) }
+                                    .build()
+                            } else {
+                                partnerPerson
+                            }
                             val body = when {
                                 msg.isViewOncePhoto() -> "💣 View-once photo"
                                 msg.resolvedType() == MessageType.IMAGE -> if (msg.text.isNotBlank()) "📷 ${msg.text}" else "Photo"
                                 msg.resolvedType() == MessageType.AUDIO -> "Voice message"
+                                msg.resolvedType() == MessageType.POLL -> "📊 ${msg.parsePoll()?.question ?: "Poll"}"
+                                msg.resolvedType() == MessageType.SYSTEM -> msg.text
                                 else -> {
                                     val prefix = if (URGENT_REGEX.containsMatchIn(msg.text)) "Urgent: " else ""
                                     prefix + msg.text
                                 }
                             }
                             val ts = msg.clientTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-                            msgStyle.addMessage(body, ts, partnerPerson)
+                            msgStyle.addMessage(body, ts, senderPerson)
                         }
                     }
                 }

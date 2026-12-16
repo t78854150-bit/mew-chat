@@ -34,12 +34,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -75,8 +81,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.call.RemoteParticipantState
 import com.example.data.CallStatus
 import com.example.data.CallType
+import com.example.data.RoomMember
 import com.example.ui.chat.MemberAvatar
 import com.example.ui.theme.MewOnlineGreen
 import com.example.ui.theme.str
@@ -97,6 +105,8 @@ fun CallOverlayHost(
     val remoteAudioMuted by callViewModel.remoteAudioMuted.collectAsStateWithLifecycle()
     val localSpeaking by callViewModel.localSpeaking.collectAsStateWithLifecycle()
     val remoteSpeaking by callViewModel.remoteSpeaking.collectAsStateWithLifecycle()
+    val remoteParticipants by callViewModel.remoteParticipants.collectAsStateWithLifecycle()
+    val groupMembersByUid by callViewModel.groupCallMembersByAgoraUid.collectAsStateWithLifecycle()
     val agoraError by callViewModel.agoraError.collectAsStateWithLifecycle()
 
     var isMinimized by remember(activeCall?.id) { mutableStateOf(false) }
@@ -113,10 +123,22 @@ fun CallOverlayHost(
 
     val call = activeCall ?: return
     val isCaller = call.callerId == callViewModel.currentUserId
+    val isGroup = call.isGroupCall()
     val status = call.resolvedStatus()
     val isVideo = call.resolvedType() == CallType.VIDEO
-    val partnerName = if (isCaller) call.calleeName else call.callerName
-    val partnerAvatar = if (isCaller) call.calleeAvatarBase64 else call.callerAvatarBase64
+    val partnerName = when {
+        isGroup -> call.groupName.ifBlank { "Group Call" }
+        isCaller -> call.calleeName
+        else -> call.callerName
+    }
+    val partnerAvatar = when {
+        isGroup -> call.calleeAvatarBase64
+        isCaller -> call.calleeAvatarBase64
+        else -> call.callerAvatarBase64
+    }
+    val participantCount = remember(remoteParticipants.size, call.activeParticipantUids.size) {
+        maxOf(remoteParticipants.size + 1, call.activeParticipantUids.size.coerceAtLeast(1))
+    }
 
     val formattedTimer = remember(callDurationSec) {
         val m = callDurationSec / 60L
@@ -128,10 +150,18 @@ fun CallOverlayHost(
         CallStatus.RINGING -> if (isCaller) {
             if (call.ringedAtMs > 0L) str("Ringing…", "রিং হচ্ছে…") else str("Calling…", "কল করা হচ্ছে…")
         } else {
-            if (isVideo) str("Incoming video call", "ভিডিও কল আসছে")
-            else str("Incoming voice call", "ভয়েস কল আসছে")
+            when {
+                isGroup && isVideo -> str("${call.callerName} • Group video call", "${call.callerName} • গ্রুপ ভিডিও কল")
+                isGroup -> str("${call.callerName} • Group voice call", "${call.callerName} • গ্রুপ ভয়েস কল")
+                isVideo -> str("Incoming video call", "ভিডিও কল আসছে")
+                else -> str("Incoming voice call", "ভয়েস কল আসছে")
+            }
         }
         CallStatus.ACCEPTED -> when {
+            isGroup && remoteParticipants.isNotEmpty() ->
+                str("$participantCount in call • $formattedTimer", "$participantCount জন কলে • $formattedTimer")
+            isGroup ->
+                str("Waiting for members • $formattedTimer", "সদস্যদের অপেক্ষায় • $formattedTimer")
             remoteVideoUid != null || joinedChannel -> formattedTimer
             else -> str("Connecting…", "সংযোগ হচ্ছে…")
         }
@@ -184,7 +214,11 @@ fun CallOverlayHost(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${if (isVideo) str("Video", "ভিডিও") else str("Voice", "ভয়েস")} • $formattedTimer",
+                        text = buildString {
+                            append(if (isVideo) str("Video", "ভিডিও") else str("Voice", "ভয়েস"))
+                            if (isGroup) append(" • $participantCount")
+                            append(" • $formattedTimer")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MewOnlineGreen
                     )
@@ -229,8 +263,9 @@ fun CallOverlayHost(
             .background(backdrop)
             .testTag("call_full_overlay")
     ) {
-        val showRemoteVideo = isVideo && remoteVideoUid != null && remoteVideoActive && status == CallStatus.ACCEPTED
-        if (showRemoteVideo) {
+        val showSingleRemoteVideo = !isGroup && isVideo && remoteVideoUid != null && remoteVideoActive && status == CallStatus.ACCEPTED
+        val showGroupGrid = isGroup && remoteParticipants.isNotEmpty() && status == CallStatus.ACCEPTED
+        if (showSingleRemoteVideo) {
             val targetRemoteUid = remoteVideoUid!!
             key(call.id, targetRemoteUid) {
                 AndroidView(
@@ -370,20 +405,35 @@ fun CallOverlayHost(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-
-            if (!showRemoteVideo) {
-                PulsingCallerAvatar(
-                    name = partnerName,
-                    avatarBase64 = partnerAvatar,
-                    isPulsing = status == CallStatus.RINGING || remoteSpeaking || localSpeaking
+            if (showGroupGrid) {
+                Spacer(modifier = Modifier.height(10.dp))
+                GroupCallParticipantsGrid(
+                    callId = call.id,
+                    participants = remoteParticipants.values.toList(),
+                    membersByUid = groupMembersByUid,
+                    isVideoCall = isVideo,
+                    onAttachVideo = { view, uid -> callViewModel.agoraEngine.attachRemoteVideo(view, uid) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
-                Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (!showSingleRemoteVideo) {
+                    PulsingCallerAvatar(
+                        name = partnerName,
+                        avatarBase64 = partnerAvatar,
+                        isPulsing = status == CallStatus.RINGING || remoteSpeaking || localSpeaking
+                    )
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
             }
 
             Text(
                 text = partnerName,
-                style = MaterialTheme.typography.headlineMedium,
+                style = if (showGroupGrid) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 textAlign = TextAlign.Center,
@@ -400,7 +450,7 @@ fun CallOverlayHost(
                 fontWeight = FontWeight.Medium
             )
 
-            if (remoteAudioMuted && status == CallStatus.ACCEPTED) {
+            if (!isGroup && remoteAudioMuted && status == CallStatus.ACCEPTED) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = CircleShape,
@@ -442,7 +492,11 @@ fun CallOverlayHost(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            if (!showGroupGrid) {
+                Spacer(modifier = Modifier.weight(1f))
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             if (!isCaller && status == CallStatus.RINGING) {
                 Row(
@@ -684,6 +738,113 @@ private fun PulsingCallerAvatar(
                     sizeDp = 98,
                     onlineDot = false
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupCallParticipantsGrid(
+    callId: String,
+    participants: List<RemoteParticipantState>,
+    membersByUid: Map<Int, RoomMember>,
+    isVideoCall: Boolean,
+    onAttachVideo: (SurfaceView, Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val columns = if (participants.size <= 1) 1 else 2
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        modifier = modifier,
+        contentPadding = PaddingValues(4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(participants, key = { it.uid }) { p ->
+            val member = membersByUid[p.uid]
+            val name = member?.displayName?.ifBlank { member.phoneLabel } ?: str("Member", "সদস্য")
+            val avatar = member?.avatarBase64.orEmpty()
+            val borderColor = if (p.speaking) MewOnlineGreen else Color.White.copy(alpha = 0.22f)
+            val borderWidth = if (p.speaking) 2.5.dp else 1.dp
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.White.copy(alpha = 0.09f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(if (participants.size == 1) 0.9f else 0.85f)
+                    .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isVideoCall && p.videoActive) {
+                        key(callId, p.uid) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    SurfaceView(ctx).apply {
+                                        setZOrderOnTop(false)
+                                        setZOrderMediaOverlay(false)
+                                        onAttachVideo(this, p.uid)
+                                    }
+                                },
+                                update = { view ->
+                                    onAttachVideo(view, p.uid)
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            MemberAvatar(
+                                name = name,
+                                avatarBase64 = avatar,
+                                sizeDp = 64,
+                                onlineDot = p.speaking
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = name,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.50f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (p.audioMuted) {
+                            Icon(
+                                imageVector = Icons.Default.MicOff,
+                                contentDescription = "Muted",
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

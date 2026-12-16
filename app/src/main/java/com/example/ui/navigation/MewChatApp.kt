@@ -76,8 +76,11 @@ import com.example.ui.auth.LanguageSelectionScreen
 import com.example.ui.call.CallOverlayHost
 import com.example.ui.call.CallViewModel
 import com.example.ui.call.OutgoingCallRequest
+import com.example.ui.call.OutgoingGroupCallRequest
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
+import com.example.ui.group.CreateGroupScreen
+import com.example.ui.group.GroupInfoScreen
 import com.example.ui.home.ChatsListScreen
 import com.example.ui.home.ChatsListViewModel
 import com.example.ui.home.FindFriendScreen
@@ -107,10 +110,12 @@ import kotlinx.coroutines.tasks.await
 
 const val ROUTE_CHATS = "chats"
 const val ROUTE_FIND_FRIEND = "find_friend?phone={phone}"
+const val ROUTE_CREATE_GROUP = "create_group"
 const val ROUTE_CHAT = "chat/{roomId}"
 const val ROUTE_SEARCH = "search/{roomId}"
 const val ROUTE_GALLERY = "gallery/{roomId}"
 const val ROUTE_CONTACT_INFO = "contact/{roomId}"
+const val ROUTE_GROUP_INFO = "group/{roomId}"
 const val ROUTE_OWN_PROFILE = "own_profile"
 const val ROUTE_SETTINGS = "settings"
 
@@ -539,6 +544,7 @@ fun MewChatApp(
                         }
 
                         val activeCall by callVm.activeCall.collectAsStateWithLifecycle()
+                        val liveRoomCalls by callVm.liveRoomCalls.collectAsStateWithLifecycle()
                         LaunchedEffect(activeCall, pendingIncomingCallId, pendingCallActionTop) {
                             val currentCall = activeCall
                             if (currentCall != null && currentCall.id == pendingIncomingCallId) {
@@ -613,8 +619,23 @@ fun MewChatApp(
                                             onOpenFindFriend = { prefillPhone ->
                                                 navController.navigate("find_friend?phone=${Uri.encode(prefillPhone)}")
                                             },
+                                            onOpenCreateGroup = {
+                                                navController.navigate(ROUTE_CREATE_GROUP)
+                                            },
                                             onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
                                             onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                                        )
+                                    }
+
+                                    composable(ROUTE_CREATE_GROUP) {
+                                        CreateGroupScreen(
+                                            viewModel = chatsListVm,
+                                            onBack = { navController.popBackStack() },
+                                            onGroupCreated = { roomId ->
+                                                navController.navigate("chat/${Uri.encode(roomId)}") {
+                                                    popUpTo(ROUTE_CHATS)
+                                                }
+                                            }
                                         )
                                     }
 
@@ -636,6 +657,9 @@ fun MewChatApp(
                                                 navController.navigate("chat/${Uri.encode(roomId)}") {
                                                     popUpTo(ROUTE_CHATS)
                                                 }
+                                            },
+                                            onOpenCreateGroup = {
+                                                navController.navigate(ROUTE_CREATE_GROUP)
                                             }
                                         )
                                     }
@@ -673,9 +697,12 @@ fun MewChatApp(
                                             onHighlightConsumed = { highlightMessageId = null },
                                             onBack = { navController.popBackStack() },
                                             onOpenContactInfo = { navController.navigate("contact/${Uri.encode(roomId)}") },
+                                            onOpenGroupInfo = { navController.navigate("group/${Uri.encode(roomId)}") },
                                             onOpenSearch = { navController.navigate("search/${Uri.encode(roomId)}") },
                                             onOpenGallery = { navController.navigate("gallery/${Uri.encode(roomId)}") },
                                             onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                            ongoingRoomCall = liveRoomCalls[roomId]?.takeIf { activeCall?.id != it.id },
+                                            onJoinCall = { liveCall -> callVm.joinOngoingGroupCall(liveCall) },
                                             onStartCall = { partnerUid, partnerName, partnerAvatar, callType ->
                                                 callVm.initiateCall(
                                                     OutgoingCallRequest(
@@ -683,6 +710,17 @@ fun MewChatApp(
                                                         partnerUid = partnerUid,
                                                         partnerName = partnerName,
                                                         partnerAvatarBase64 = partnerAvatar,
+                                                        callType = callType
+                                                    )
+                                                )
+                                            },
+                                            onStartGroupCall = { groupName, groupAvatar, memberUids, callType ->
+                                                callVm.initiateGroupCall(
+                                                    OutgoingGroupCallRequest(
+                                                        roomId = roomId,
+                                                        groupName = groupName,
+                                                        groupAvatarBase64 = groupAvatar,
+                                                        memberUids = memberUids,
                                                         callType = callType
                                                     )
                                                 )
@@ -745,6 +783,45 @@ fun MewChatApp(
                                     ContactInfoScreen(
                                         viewModel = chatVm,
                                         onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_GROUP_INFO,
+                                    arguments = listOf(navArgument("roomId") { type = NavType.StringType })
+                                ) { backStackEntry ->
+                                    val roomId = backStackEntry.arguments?.getString("roomId").orEmpty()
+                                    val chatEntry = remember(backStackEntry) {
+                                        navController.getBackStackEntry("chat/${Uri.encode(roomId)}")
+                                    }
+                                    val chatVm: ChatViewModel = viewModel(
+                                        viewModelStoreOwner = chatEntry,
+                                        key = "${user.uid}_$roomId"
+                                    )
+                                    GroupInfoScreen(
+                                        viewModel = chatVm,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenSearch = { navController.navigate("search/${Uri.encode(roomId)}") },
+                                        onOpenGallery = { navController.navigate("gallery/${Uri.encode(roomId)}") },
+                                        onOpenDirectRoom = { directRoomId ->
+                                            navController.navigate("chat/${Uri.encode(directRoomId)}") {
+                                                popUpTo(ROUTE_CHATS)
+                                            }
+                                        },
+                                        onStartGroupCall = { groupName, groupAvatar, memberUids, callType ->
+                                            callVm.initiateGroupCall(
+                                                OutgoingGroupCallRequest(
+                                                    roomId = roomId,
+                                                    groupName = groupName,
+                                                    groupAvatarBase64 = groupAvatar,
+                                                    memberUids = memberUids,
+                                                    callType = callType
+                                                )
+                                            )
+                                        },
+                                        onLeftOrDeleted = {
+                                            navController.popBackStack(ROUTE_CHATS, inclusive = false)
+                                        }
                                     )
                                 }
 

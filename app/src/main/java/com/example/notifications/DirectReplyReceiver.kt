@@ -37,17 +37,13 @@ class DirectReplyReceiver : BroadcastReceiver() {
                     val repo = ChatRepository(appCtx)
                     val prefsRepo = LocalPreferencesRepository(appCtx)
                     val room = repo.fetchRoomOnce(roomId)
-                    if (room != null && room.memberUids.size == 2) {
-                        val partnerUid = room.memberUids.firstOrNull { it != uid }
-                        val partner = partnerUid?.let { repo.fetchMemberOnce(roomId, it) }
-                        val myIdentity = E2eeCryptoManager.getOrLoadLocalIdentity(appCtx, uid)
-                        val roomKey = if (myIdentity != null && partner != null && partner.e2eePublicKey.isNotBlank()) {
-                            E2eeCryptoManager.deriveRoomSecretKey(uid, myIdentity.privateKey, partner.e2eePublicKey, roomId)
-                        } else null
+                    if (room != null && room.canSend(uid)) {
+                        val members = repo.fetchRoomMembersOnce(roomId)
+                        val roomKey = repo.resolveRoomKey(room, members, uid)
 
                         if (roomKey != null) {
                             val nowMs = System.currentTimeMillis()
-                            val me = repo.fetchMemberOnce(roomId, uid)
+                            val me = members.firstOrNull { it.userId == uid } ?: repo.fetchMemberOnce(roomId, uid)
                             repo.sendEncryptedMessage(
                                 roomId = roomId,
                                 memberUids = room.memberUids,
