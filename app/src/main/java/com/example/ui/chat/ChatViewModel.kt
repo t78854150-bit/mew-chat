@@ -20,6 +20,7 @@ import com.example.data.SharedIntentHandler
 import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.VIEW_ONCE_MEDIA_MARKER
+import com.example.data.WorldInviteCodec
 import com.example.data.normalizePhoneToE164
 import com.example.data.phoneToPhoneKey
 import com.example.data.serializePollPayload
@@ -699,6 +700,47 @@ class ChatViewModel(
                 }
             }.onFailure {
                 showToast(it.localizedMessage ?: "Couldn't create poll")
+            }
+        }
+    }
+
+    fun sendWorldInvite(
+        worldId: String = WorldInviteCodec.defaultWorldIdForRoom(roomId),
+        worldTitle: String = "Mew World 3D Park",
+        onSent: (String) -> Unit = {}
+    ) {
+        val room = (roomState.value as? UiState.Success)?.data ?: return
+        if (isChatBlocked(room) || !room.canSend(currentUserId)) return
+        viewModelScope.launch {
+            val key = resolveActiveRoomKey()
+            if (key == null) {
+                showToast("Waiting for security key…")
+                return@launch
+            }
+            val senderName = myMember.value?.displayName?.ifBlank { null }
+                ?: myAccountProvider()?.displayName?.ifBlank { null }
+                ?: "Mew Friend"
+            val payload = WorldInviteCodec.encode(
+                worldId = worldId,
+                inviterName = senderName,
+                worldTitle = worldTitle
+            )
+            chatRepo.sendEncryptedMessage(
+                roomId = roomId,
+                memberUids = room.memberUids,
+                roomKey = key,
+                type = MessageType.TEXT,
+                plainText = payload,
+                mediaDurationMs = computeExpireDurationArg(),
+                senderName = senderName
+            ).onSuccess {
+                if (localSettings.value.chatSoundsEnabled) {
+                    soundPlayer.playSent()
+                }
+                showToast("Sent Mew World invite!")
+                onSent(worldId)
+            }.onFailure {
+                showToast(it.localizedMessage ?: "Couldn't send Mew World invite")
             }
         }
     }

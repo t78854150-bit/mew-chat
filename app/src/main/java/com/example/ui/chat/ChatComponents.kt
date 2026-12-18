@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
@@ -113,6 +114,8 @@ import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.PollData
 import com.example.data.RoomMember
+import com.example.data.WorldInviteCodec
+import com.example.data.WorldInvitePayload
 import com.example.media.LinkPreviewData
 import com.example.media.LinkUtils
 import com.example.media.MediaUtils
@@ -873,7 +876,8 @@ fun MessageBubbleRow(
     onCycleAudioSpeed: () -> Unit,
     onTranscribeAudio: () -> Unit,
     onVotePoll: (Int, Boolean) -> Unit = { _, _ -> },
-    onClosePoll: () -> Unit = {}
+    onClosePoll: () -> Unit = {},
+    onJoinWorld: (String) -> Unit = {}
 ) {
     if (!message.deleted && message.resolvedType() == MessageType.SYSTEM) {
         SystemEventPill(message.text)
@@ -902,6 +906,11 @@ fun MessageBubbleRow(
     val firstUrl = remember(message.text, message.type, message.deleted) {
         if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
             LinkUtils.extractFirstUrl(message.text)
+        } else null
+    }
+    val worldInvite = remember(message.text, message.type, message.deleted) {
+        if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
+            WorldInviteCodec.parse(message.text)
         } else null
     }
 
@@ -1388,26 +1397,37 @@ fun MessageBubbleRow(
                             }
 
                             MessageType.TEXT -> {
-                                if (linkPreview != null) {
-                                    ChatLinkPreviewCard(
-                                        preview = linkPreview,
+                                if (worldInvite != null) {
+                                    WorldInviteMessageCard(
+                                        invite = worldInvite,
                                         isMine = isMine,
-                                        onClick = { onOpenLink(linkPreview.url, linkPreview.isVideo) }
+                                        messageId = message.id,
+                                        primaryTextColor = primaryTextColor,
+                                        mutedTextColor = mutedTextColor,
+                                        onJoin = { onJoinWorld(worldInvite.worldId) }
                                     )
-                                }
-                                if (message.text.isNotBlank()) {
-                                    LinkifiedMessageText(
-                                        text = message.text,
-                                        primaryColor = primaryTextColor,
-                                        linkColor = if (isMine) Color(0xFFBAE6FD) else accent,
-                                        mentionColor = if (isMine) Color(0xFFFDE68A) else accent,
-                                        onOpenLink = { url ->
-                                            onOpenLink(
-                                                url,
-                                                linkPreview?.isVideo == true || LinkUtils.isVideoOrReelUrl(url)
-                                            )
-                                        }
-                                    )
+                                } else {
+                                    if (linkPreview != null) {
+                                        ChatLinkPreviewCard(
+                                            preview = linkPreview,
+                                            isMine = isMine,
+                                            onClick = { onOpenLink(linkPreview.url, linkPreview.isVideo) }
+                                        )
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        LinkifiedMessageText(
+                                            text = message.text,
+                                            primaryColor = primaryTextColor,
+                                            linkColor = if (isMine) Color(0xFFBAE6FD) else accent,
+                                            mentionColor = if (isMine) Color(0xFFFDE68A) else accent,
+                                            onOpenLink = { url ->
+                                                onOpenLink(
+                                                    url,
+                                                    linkPreview?.isVideo == true || LinkUtils.isVideoOrReelUrl(url)
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1537,6 +1557,77 @@ fun MessageBubbleRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WorldInviteMessageCard(
+    invite: WorldInvitePayload,
+    isMine: Boolean,
+    messageId: String,
+    primaryTextColor: Color,
+    mutedTextColor: Color,
+    onJoin: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = if (isMine) 0.24f else 0.07f))
+            .border(
+                1.dp,
+                if (isMine) Color.White.copy(alpha = 0.28f) else Color(0xFF7C3AED).copy(alpha = 0.35f),
+                RoundedCornerShape(14.dp)
+            )
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF7C3AED)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Public,
+                    contentDescription = "Mew World 3D Invite",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = invite.worldTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryTextColor
+                )
+                Text(
+                    text = "${invite.inviterName} invited you • Night Park, Ludo & Tic-Tac-Toe",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = mutedTextColor
+                )
+            }
+        }
+        Button(
+            onClick = onJoin,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isMine) Color.White else Color(0xFF7C3AED),
+                contentColor = if (isMine) Color(0xFF5B21B6) else Color.White
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("join_world_invite_$messageId")
+        ) {
+            Text("Join Mew World 3D", fontWeight = FontWeight.Bold)
         }
     }
 }

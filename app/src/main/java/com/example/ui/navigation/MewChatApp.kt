@@ -97,6 +97,10 @@ import com.example.ui.theme.MewChatTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.AppUpdateManager
 import com.example.update.UpdateDownloadStatus
+import com.example.world.AvatarCustomizerScreen
+import com.example.world.MewWorldScreen
+import com.example.world.WorldAvatarConfig
+import com.example.world.WorldViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -118,6 +122,8 @@ const val ROUTE_CONTACT_INFO = "contact/{roomId}"
 const val ROUTE_GROUP_INFO = "group/{roomId}"
 const val ROUTE_OWN_PROFILE = "own_profile"
 const val ROUTE_SETTINGS = "settings"
+const val ROUTE_MEW_WORLD = "mew_world?worldId={worldId}"
+const val ROUTE_AVATAR_STUDIO = "avatar_studio"
 
 @Composable
 fun MewChatApp(
@@ -605,6 +611,22 @@ fun MewChatApp(
                                 onCancel = { activePinModal = null }
                             )
                         } else {
+                            fun openMewWorld(worldId: String) {
+                                val currentCall = activeCall
+                                if (currentCall != null && !currentCall.isTerminal()) {
+                                    Toast.makeText(
+                                        context,
+                                        "End your active call before entering Mew World 3D",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    return
+                                }
+                                val target = worldId.ifBlank { "plaza_main" }
+                                navController.navigate("mew_world?worldId=${Uri.encode(target)}") {
+                                    launchSingleTop = true
+                                }
+                            }
+
                             Box(modifier = Modifier.fillMaxSize()) {
                                 NavHost(
                                     navController = navController,
@@ -623,7 +645,9 @@ fun MewChatApp(
                                                 navController.navigate(ROUTE_CREATE_GROUP)
                                             },
                                             onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
-                                            onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                                            onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                            onOpenWorld = { openMewWorld("plaza_main") },
+                                            onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) }
                                         )
                                     }
 
@@ -724,7 +748,8 @@ fun MewChatApp(
                                                         callType = callType
                                                     )
                                                 )
-                                            }
+                                            },
+                                            onOpenWorld = { worldId -> openMewWorld(worldId) }
                                         )
                                     }
 
@@ -828,7 +853,60 @@ fun MewChatApp(
                                 composable(ROUTE_OWN_PROFILE) {
                                     OwnProfileScreen(
                                         viewModel = chatsListVm,
+                                        onBack = { navController.popBackStack() },
+                                        onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) }
+                                    )
+                                }
+
+                                composable(ROUTE_AVATAR_STUDIO) {
+                                    val savedJson by chatsListVm.avatarConfigJson.collectAsStateWithLifecycle()
+                                    val initialCfg = remember(savedJson, user.uid) {
+                                        if (savedJson.isNotBlank()) WorldAvatarConfig.fromJson(savedJson)
+                                        else WorldAvatarConfig.defaultForUid(user.uid)
+                                    }
+                                    AvatarCustomizerScreen(
+                                        initialConfig = initialCfg,
+                                        onSave = { updated ->
+                                            chatsListVm.saveWorldAvatarConfig(updated.toJson()) {
+                                                navController.popBackStack()
+                                            }
+                                        },
                                         onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(
+                                    route = ROUTE_MEW_WORLD,
+                                    arguments = listOf(
+                                        navArgument("worldId") {
+                                            type = NavType.StringType
+                                            defaultValue = "plaza_main"
+                                        }
+                                    )
+                                ) { backStackEntry ->
+                                    val targetWorldId = backStackEntry.arguments?.getString("worldId").orEmpty().ifBlank { "plaza_main" }
+                                    val worldVm: WorldViewModel = viewModel(
+                                        viewModelStoreOwner = backStackEntry,
+                                        key = "${user.uid}_world_$targetWorldId",
+                                        factory = viewModelFactory {
+                                            initializer {
+                                                WorldViewModel(
+                                                    appContext = appContext,
+                                                    chatRepo = chatRepo,
+                                                    prefsRepo = prefsRepo,
+                                                    currentUserId = user.uid,
+                                                    initialWorldId = targetWorldId,
+                                                    userAccountFlow = userAccountHolder
+                                                )
+                                            }
+                                        }
+                                    )
+                                    val worldChatsState by chatsListVm.chatItemsState.collectAsStateWithLifecycle()
+                                    MewWorldScreen(
+                                        viewModel = worldVm,
+                                        chatItemsState = worldChatsState,
+                                        onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) },
+                                        onExitWorld = { navController.popBackStack() }
                                     )
                                 }
 

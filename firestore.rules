@@ -78,6 +78,7 @@ service cloud.firestore {
         data.phoneNumber is string && data.phoneNumber.size() >= 5 && data.phoneNumber.size() <= 24 &&
         data.phoneKey is string && data.phoneKey.size() >= 5 && data.phoneKey.size() <= 20 &&
         data.avatarBase64 is string && data.avatarBase64.size() <= 240000 &&
+        (!('avatarConfigJson' in data) || (data.avatarConfigJson is string && data.avatarConfigJson.size() <= 2048)) &&
         data.e2eePublicKey is string && data.e2eePublicKey.size() <= 512 &&
         data.encryptedPrivateKey is string && data.encryptedPrivateKey.size() <= 1024 &&
         (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
@@ -418,7 +419,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'userId', 'displayName', 'phoneNumber', 'phoneKey',
-          'avatarBase64', 'e2eePublicKey', 'encryptedPrivateKey',
+          'avatarBase64', 'avatarConfigJson', 'e2eePublicKey', 'encryptedPrivateKey',
           'fcmToken', 'createdAt', 'updatedAt'
         ]) &&
         isValidUserAccount(incoming());
@@ -429,7 +430,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'phoneNumber', 'phoneKey',
-          'avatarBase64', 'e2eePublicKey', 'encryptedPrivateKey', 'fcmToken', 'updatedAt'
+          'avatarBase64', 'avatarConfigJson', 'e2eePublicKey', 'encryptedPrivateKey', 'fcmToken', 'updatedAt'
         ]);
 
       allow delete: if isValidId(userId) && isOwner(userId);

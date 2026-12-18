@@ -17,6 +17,7 @@ import com.example.data.PhoneDirectoryEntry
 import com.example.data.RoomMember
 import com.example.data.UiState
 import com.example.data.UserAccount
+import com.example.data.WorldInviteCodec
 import com.example.data.normalizePhoneToE164
 import com.example.media.ChatSoundPlayer
 import com.example.media.MediaUtils
@@ -94,6 +95,13 @@ class ChatsListViewModel(
     val knownContactsFlow: StateFlow<List<PhoneDirectoryEntry>> = prefsRepo.knownContactsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val avatarConfigJson: StateFlow<String> = combine(
+        prefsRepo.avatarConfigFlow,
+        userAccountFlow
+    ) { localJson, account ->
+        localJson.ifBlank { account?.avatarConfigJson.orEmpty() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -165,13 +173,18 @@ class ChatsListViewModel(
         }
 
         val roomKey = chatRepo.resolveRoomKey(room, members, currentUserId)
-        val decryptedSummary = when {
+        val rawSummary = when {
             room.lastMessageCipher.isBlank() -> {
                 if (isGroup) "Group created • Tap to chat"
                 else "Tap to send an encrypted message"
             }
             roomKey == null -> "Encrypted message"
             else -> E2eeCryptoManager.decryptText(room.lastMessageCipher, roomKey, room.id)
+        }
+        val decryptedSummary = if (WorldInviteCodec.parse(rawSummary) != null) {
+            "🌍 Mew World 3D Invite"
+        } else {
+            rawSummary
         }
 
         val lastTs = room.lastMessageTimeMs
@@ -441,6 +454,21 @@ class ChatsListViewModel(
             chatRepo.updateGlobalProfile(displayName, avatarB64)
                 .onSuccess { showToast("Profile photo updated") }
                 .onFailure { showToast(it.localizedMessage ?: "Couldn't update photo") }
+        }
+    }
+
+    fun saveWorldAvatarConfig(configJson: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            prefsRepo.setAvatarConfigJson(configJson)
+            chatRepo.updateWorldAvatarConfig(configJson)
+                .onSuccess {
+                    showToast("3D Avatar saved!")
+                    onDone()
+                }
+                .onFailure {
+                    showToast("3D Avatar saved locally")
+                    onDone()
+                }
         }
     }
 

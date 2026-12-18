@@ -93,12 +93,50 @@ data class UserAccount(
     val phoneNumber: String = "",
     val phoneKey: String = "",
     val avatarBase64: String = "",
+    val avatarConfigJson: String = "",
     val e2eePublicKey: String = "",
     val encryptedPrivateKey: String = "",
     val fcmToken: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+data class WorldInvitePayload(
+    val worldId: String,
+    val inviterName: String,
+    val worldTitle: String
+)
+
+object WorldInviteCodec {
+    private const val PREFIX = "[MEW_WORLD_INVITE|"
+
+    fun encode(worldId: String, inviterName: String, worldTitle: String): String {
+        val cleanId = worldId.replace("|", "").replace("]", "").trim().ifBlank { "public_plaza" }.take(48)
+        val cleanInviter = inviterName.replace("|", " ").replace("]", " ").trim().ifBlank { "Mew Friend" }.take(30)
+        val cleanTitle = worldTitle.replace("|", " ").replace("]", " ").trim().ifBlank { "Mew World 3D" }.take(40)
+        return "$PREFIX$cleanId|$cleanInviter|$cleanTitle]\nJoin me in Mew World (3D Park, Ludo & Tic-Tac-Toe)!"
+    }
+
+    fun parse(rawText: String?): WorldInvitePayload? {
+        if (rawText.isNullOrBlank()) return null
+        val trimmed = rawText.trim()
+        if (!trimmed.startsWith(PREFIX)) return null
+        val closeIdx = trimmed.indexOf(']')
+        if (closeIdx <= PREFIX.length) return null
+        val body = trimmed.substring(PREFIX.length, closeIdx)
+        val parts = body.split('|')
+        val worldId = parts.getOrNull(0)?.trim().orEmpty()
+        if (worldId.isBlank()) return null
+        val inviter = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Mew Friend" }
+        val title = parts.getOrNull(2)?.trim().orEmpty().ifBlank { "Mew World 3D" }
+        return WorldInvitePayload(worldId = worldId, inviterName = inviter, worldTitle = title)
+    }
+
+    fun defaultWorldIdForRoom(roomId: String): String {
+        val safe = roomId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(28)
+        return if (safe.isBlank()) "plaza_main" else "mw_$safe"
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

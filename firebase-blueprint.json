@@ -10,6 +10,7 @@
         "phoneNumber": { "type": "string", "description": "Normalized E.164 phone number." },
         "phoneKey": { "type": "string", "description": "Digits-only phone key for directory lookup." },
         "avatarBase64": { "type": "string", "description": "Compressed profile avatar JPEG in Base64." },
+        "avatarConfigJson": { "type": "string", "description": "Serialized 3D Mew World character customization JSON." },
         "e2eePublicKey": { "type": "string", "description": "Base64-encoded ECDH P-256 public key." },
         "encryptedPrivateKey": { "type": "string", "description": "PBKDF2+AES-GCM password-wrapped ECDH private key backup." },
         "fcmToken": { "type": "string", "description": "Firebase Cloud Messaging device token for background push alerts." },

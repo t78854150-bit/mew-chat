@@ -61,6 +61,11 @@ class LocalPreferencesRepository(private val context: Context) {
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
         val CACHED_ACCOUNT_JSON = stringPreferencesKey("cached_account_json")
         val KNOWN_CONTACTS_JSON = stringPreferencesKey("known_contacts_json")
+        val AVATAR_CONFIG_JSON = stringPreferencesKey("world_avatar_config_json")
+    }
+
+    val avatarConfigFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[Keys.AVATAR_CONFIG_JSON].orEmpty()
     }
 
     val settingsFlow: Flow<LocalSettings> = dataStore.data.map { prefs ->
@@ -90,6 +95,13 @@ class LocalPreferencesRepository(private val context: Context) {
     }
 
     suspend fun getSnapshot(): LocalSettings = settingsFlow.first()
+
+    suspend fun setAvatarConfigJson(json: String) {
+        dataStore.edit { it[Keys.AVATAR_CONFIG_JSON] = json.take(2048) }
+    }
+
+    suspend fun getAvatarConfigJson(): String =
+        dataStore.data.first()[Keys.AVATAR_CONFIG_JSON].orEmpty()
 
     suspend fun setAppTheme(theme: AppThemeStyle) {
         dataStore.edit { it[Keys.APP_THEME] = theme.key }
@@ -202,11 +214,17 @@ class LocalPreferencesRepository(private val context: Context) {
             put("phoneNumber", account.phoneNumber)
             put("phoneKey", account.phoneKey)
             put("avatarBase64", account.avatarBase64)
+            put("avatarConfigJson", account.avatarConfigJson)
             put("e2eePublicKey", account.e2eePublicKey)
             put("encryptedPrivateKey", account.encryptedPrivateKey)
             put("fcmToken", account.fcmToken)
         }.toString()
-        dataStore.edit { it[Keys.CACHED_ACCOUNT_JSON] = json }
+        dataStore.edit {
+            it[Keys.CACHED_ACCOUNT_JSON] = json
+            if (account.avatarConfigJson.isNotBlank()) {
+                it[Keys.AVATAR_CONFIG_JSON] = account.avatarConfigJson.take(2048)
+            }
+        }
     }
 
     suspend fun getCachedUserAccount(uid: String): UserAccount? {
@@ -223,6 +241,7 @@ class LocalPreferencesRepository(private val context: Context) {
                 phoneNumber = obj.optString("phoneNumber"),
                 phoneKey = obj.optString("phoneKey"),
                 avatarBase64 = obj.optString("avatarBase64"),
+                avatarConfigJson = obj.optString("avatarConfigJson"),
                 e2eePublicKey = obj.optString("e2eePublicKey"),
                 encryptedPrivateKey = obj.optString("encryptedPrivateKey"),
                 fcmToken = obj.optString("fcmToken")

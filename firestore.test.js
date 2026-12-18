@@ -156,9 +156,12 @@ test("Multi-user registration, phoneDirectory exact lookup vs anti-scraping list
   // Privilege escalation blocked
   await assertFails(aliceDb.collection("users").doc(ALICE).update({ isAdmin: true, updatedAt: ts() }));
 
-  // Owner can update their FCM token, Bob cannot
+  // Owner can update their FCM token and 3D avatar config, Bob cannot
   await assertSucceeds(aliceDb.collection("users").doc(ALICE).update({ fcmToken: "fcm_tok_alice_123", updatedAt: ts() }));
   await assertFails(bobDb.collection("users").doc(ALICE).update({ fcmToken: "hijacked", updatedAt: ts() }));
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE).update({ avatarConfigJson: "{\"st\":2,\"hr\":3}", updatedAt: ts() }));
+  await assertFails(aliceDb.collection("users").doc(ALICE).update({ avatarConfigJson: "x".repeat(2050), updatedAt: ts() }));
+  await assertFails(bobDb.collection("users").doc(ALICE).update({ avatarConfigJson: "{\"st\":0}", updatedAt: ts() }));
 
   // Removed memory subcollection is denied
   await assertFails(aliceDb.collection("users").doc(ALICE).collection("memoryItems").doc("m1").set({ text: "x" }));
