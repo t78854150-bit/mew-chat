@@ -102,9 +102,11 @@ import com.example.gamezone.LudoBackgroundSession
 import com.example.gamezone.LudoGameScreen
 import com.example.gamezone.LudoMode
 import com.example.gamezone.LudoViewModel
+import com.example.gamezone.fps.BotDifficulty
 import com.example.gamezone.fps.FpsBackgroundFloatingBanner
 import com.example.gamezone.fps.FpsBackgroundSession
 import com.example.gamezone.fps.FpsGameScreen
+import com.example.gamezone.fps.FpsLeaderboardScreen
 import com.example.gamezone.fps.FpsLobbyScreen
 import com.example.gamezone.fps.FpsMatchSize
 import com.example.gamezone.fps.FpsTeam
@@ -134,7 +136,8 @@ const val ROUTE_SETTINGS = "settings"
 const val ROUTE_GAME_ZONE = "game_zone"
 const val ROUTE_LUDO_GAME = "ludo_game?mode={mode}&gameId={gameId}&count={count}"
 const val ROUTE_FPS_LOBBY = "fps_lobby?roomId={roomId}&size={size}"
-const val ROUTE_FPS_GAME = "fps_game?roomId={roomId}&size={size}&team={team}&online={online}"
+const val ROUTE_FPS_GAME = "fps_game?roomId={roomId}&size={size}&team={team}&online={online}&diff={diff}"
+const val ROUTE_FPS_LEADERBOARD = "fps_leaderboard"
 
 @Composable
 fun MewChatApp(
@@ -879,13 +882,18 @@ fun MewChatApp(
                                                 launchSingleTop = true
                                             }
                                         },
-                                        onStartLocalFps = { teamSize, team ->
-                                            navController.navigate("fps_game?roomId=local&size=$teamSize&team=${team.key}&online=false") {
+                                        onStartLocalFps = { teamSize, team, diff ->
+                                            navController.navigate("fps_game?roomId=local&size=$teamSize&team=${team.key}&online=false&diff=${diff.key}") {
                                                 launchSingleTop = true
                                             }
                                         },
                                         onOpenFpsLobby = { fpsRoomId, teamSize ->
                                             navController.navigate("fps_lobby?roomId=${Uri.encode(fpsRoomId)}&size=$teamSize") {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenFpsLeaderboard = {
+                                            navController.navigate(ROUTE_FPS_LEADERBOARD) {
                                                 launchSingleTop = true
                                             }
                                         },
@@ -955,9 +963,9 @@ fun MewChatApp(
                                         onInviteToChat = { chatRoomId, memberUids, fId, tSize ->
                                             chatsListVm.sendFpsInviteToRoom(chatRoomId, memberUids, fId, tSize)
                                         },
-                                        onMatchStarted = { fId, tSize ->
+                                        onMatchStarted = { fId, tSize, diffKey ->
                                             navController.navigate(
-                                                "fps_game?roomId=${Uri.encode(fId)}&size=$tSize&team=ALPHA&online=true"
+                                                "fps_game?roomId=${Uri.encode(fId)}&size=$tSize&team=ALPHA&online=true&diff=$diffKey"
                                             ) {
                                                 popUpTo("fps_lobby?roomId={roomId}&size={size}") { inclusive = true }
                                                 launchSingleTop = true
@@ -976,13 +984,15 @@ fun MewChatApp(
                                         navArgument("roomId") { type = NavType.StringType; defaultValue = "local" },
                                         navArgument("size") { type = NavType.IntType; defaultValue = 2 },
                                         navArgument("team") { type = NavType.StringType; defaultValue = "ALPHA" },
-                                        navArgument("online") { type = NavType.BoolType; defaultValue = false }
+                                        navArgument("online") { type = NavType.BoolType; defaultValue = false },
+                                        navArgument("diff") { type = NavType.StringType; defaultValue = BotDifficulty.NORMAL.key }
                                     )
                                 ) { backStackEntry ->
                                     val fpsRoomId = backStackEntry.arguments?.getString("roomId").orEmpty().ifBlank { "local" }
                                     val size = backStackEntry.arguments?.getInt("size") ?: 2
                                     val team = FpsTeam.fromKey(backStackEntry.arguments?.getString("team"))
                                     val online = backStackEntry.arguments?.getBoolean("online") ?: false
+                                    val diff = BotDifficulty.fromKey(backStackEntry.arguments?.getString("diff"))
                                     val localPrefs by chatsListVm.localSettings.collectAsStateWithLifecycle()
                                     val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
                                     FpsGameScreen(
@@ -990,7 +1000,9 @@ fun MewChatApp(
                                         matchSize = FpsMatchSize.fromTeamSize(size),
                                         localUid = user.uid,
                                         localName = account?.displayName?.ifBlank { null } ?: "Player",
+                                        localAvatarBase64 = account?.avatarBase64.orEmpty(),
                                         localTeam = team,
+                                        initialBotDifficulty = diff,
                                         isOnline = online,
                                         soundEnabled = localPrefs.gameSoundEnabled,
                                         onToggleSound = { chatsListVm.setGameSoundEnabled(!localPrefs.gameSoundEnabled) },
@@ -998,6 +1010,16 @@ fun MewChatApp(
                                             navController.popBackStack(ROUTE_CHATS, inclusive = false)
                                         },
                                         onExit = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(ROUTE_FPS_LEADERBOARD) {
+                                    val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
+                                    FpsLeaderboardScreen(
+                                        currentUid = user.uid,
+                                        currentName = account?.displayName?.ifBlank { null } ?: "Player",
+                                        currentAvatarBase64 = account?.avatarBase64.orEmpty(),
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 

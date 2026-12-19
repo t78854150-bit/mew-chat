@@ -1,0 +1,52 @@
+package com.example.gamezone.fps
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.fpsSettingsDataStore by preferencesDataStore(name = "strike_zone_fps_settings")
+
+// Persists player FPS control, graphics, layout, and haptic preferences using Jetpack DataStore
+class FpsSettingsStore(private val context: Context) {
+    private object Keys {
+        val LOOK_SENS = floatPreferencesKey("fps_look_sensitivity")
+        val ADS_SENS = floatPreferencesKey("fps_ads_sensitivity")
+        val BASE_FOV = floatPreferencesKey("fps_base_fov")
+        val INVERT_Y = booleanPreferencesKey("fps_invert_y")
+        val GRAPHICS = stringPreferencesKey("fps_graphics_quality")
+        val LEFT_HANDED = booleanPreferencesKey("fps_left_handed")
+        val SHOW_FPS = booleanPreferencesKey("fps_show_fps")
+        val VIBRATION = booleanPreferencesKey("fps_vibration_enabled")
+    }
+
+    val settingsFlow: Flow<FpsSettings> = context.fpsSettingsDataStore.data.map { prefs ->
+        FpsSettings(
+            lookSensitivity = (prefs[Keys.LOOK_SENS] ?: 0.22f).coerceIn(0.08f, 0.50f),
+            adsSensitivity = (prefs[Keys.ADS_SENS] ?: 0.12f).coerceIn(0.04f, 0.35f),
+            baseFovDeg = (prefs[Keys.BASE_FOV] ?: 72f).coerceIn(58f, 92f),
+            invertY = prefs[Keys.INVERT_Y] ?: false,
+            graphicsQuality = GraphicsQuality.fromKey(prefs[Keys.GRAPHICS]),
+            leftHanded = prefs[Keys.LEFT_HANDED] ?: false,
+            showFps = prefs[Keys.SHOW_FPS] ?: true,
+            vibrationEnabled = prefs[Keys.VIBRATION] ?: true
+        )
+    }
+
+    suspend fun save(settings: FpsSettings) {
+        context.fpsSettingsDataStore.edit { prefs ->
+            prefs[Keys.LOOK_SENS] = settings.lookSensitivity.coerceIn(0.08f, 0.50f)
+            prefs[Keys.ADS_SENS] = settings.adsSensitivity.coerceIn(0.04f, 0.35f)
+            prefs[Keys.BASE_FOV] = settings.baseFovDeg.coerceIn(58f, 92f)
+            prefs[Keys.INVERT_Y] = settings.invertY
+            prefs[Keys.GRAPHICS] = settings.graphicsQuality.key
+            prefs[Keys.LEFT_HANDED] = settings.leftHanded
+            prefs[Keys.SHOW_FPS] = settings.showFps
+            prefs[Keys.VIBRATION] = settings.vibrationEnabled
+        }
+    }
+}

@@ -680,3 +680,41 @@ test("Strike Zone 3D /fpsRooms allows 1v1-4v4 creation, join, host team swap, an
   await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).delete());
 });
 
+test("Strike Zone 3D /fpsStats allows owner-only writes, blocks tampering, and allows signed-in leaderboard reads", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  const aliceStats = {
+    userId: ALICE,
+    displayName: "Alice",
+    avatarBase64: "",
+    xp: 640,
+    level: 2,
+    kills: 8,
+    deaths: 3,
+    headshots: 4,
+    shotsHit: 22,
+    matchesPlayed: 2,
+    matchesWon: 1,
+    bestStreak: 4,
+    updatedAt: ts(),
+  };
+
+  // Unauthenticated cannot read or write stats
+  await assertFails(unauthDb.collection("fpsStats").doc(ALICE).get());
+  await assertFails(unauthDb.collection("fpsStats").doc(ALICE).set(aliceStats));
+
+  // Alice can write her own valid stats
+  await assertSucceeds(aliceDb.collection("fpsStats").doc(ALICE).set(aliceStats));
+
+  // Bob can read leaderboard & Alice's stats, but CANNOT modify or delete Alice's stats
+  await assertSucceeds(bobDb.collection("fpsStats").orderBy("xp", "desc").get());
+  await assertSucceeds(bobDb.collection("fpsStats").doc(ALICE).get());
+  await assertFails(bobDb.collection("fpsStats").doc(ALICE).update({ xp: 99999, updatedAt: ts() }));
+  await assertFails(bobDb.collection("fpsStats").doc(ALICE).delete());
+
+  // Invalid bounds (headshots > kills or injected field) are rejected
+  await assertFails(aliceDb.collection("fpsStats").doc(ALICE).update({ headshots: 99, updatedAt: ts() }));
+  await assertFails(aliceDb.collection("fpsStats").doc(ALICE).update({ isAdmin: true, updatedAt: ts() }));
+});

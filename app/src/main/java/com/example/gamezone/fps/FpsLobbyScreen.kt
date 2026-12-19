@@ -77,7 +77,7 @@ fun FpsLobbyScreen(
     currentUid: String,
     chatItemsState: UiState<List<ChatListItem>>,
     onInviteToChat: (roomId: String, memberUids: List<String>, fpsRoomId: String, teamSize: Int) -> Unit,
-    onMatchStarted: (roomId: String, teamSize: Int) -> Unit,
+    onMatchStarted: (roomId: String, teamSize: Int, botDifficultyKey: String) -> Unit,
     onMinimizeToChat: () -> Unit,
     onExitFully: () -> Unit
 ) {
@@ -95,6 +95,7 @@ fun FpsLobbyScreen(
     val isHost = activeRoom?.hostUid == currentUid
     val teamSize = activeRoom?.teamSize ?: initialTeamSize.coerceIn(1, 4)
     val matchSize = FpsMatchSize.fromTeamSize(teamSize)
+    val difficulty = activeRoom?.resolvedDifficulty() ?: BotDifficulty.NORMAL
 
     // Keep room live in background with 15-min auto-expiry
     LaunchedEffect(roomId, activeRoom?.hostUid) {
@@ -110,7 +111,7 @@ fun FpsLobbyScreen(
     // Auto-launch 3D FPS arena when host starts the match
     LaunchedEffect(activeRoom?.status) {
         if (activeRoom?.status == "PLAYING") {
-            onMatchStarted(roomId, teamSize)
+            onMatchStarted(roomId, teamSize, difficulty.key)
         }
     }
 
@@ -222,6 +223,64 @@ fun FpsLobbyScreen(
                         modifier = Modifier.testTag("fps_lobby_copy_code")
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy room code", tint = Color(0xFF38BDF8))
+                    }
+                }
+            }
+
+            // Bot Difficulty selector (Host picks Easy / Normal / Hard; guests see active tier)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF111C32),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.SmartToy, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                    Text("BOT AI", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Spacer(modifier = Modifier.width(2.dp))
+                    if (isHost) {
+                        BotDifficulty.entries.forEach { diff ->
+                            val selected = difficulty == diff
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Color(0xFFF59E0B) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        scope.launch { repo.updateBotDifficulty(roomId, diff) }
+                                    }
+                                    .testTag("fps_lobby_diff_${diff.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = diff.label,
+                                        color = if (selected) Color(0xFF0F172A) else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFF59E0B).copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = difficulty.label.uppercase(),
+                                color = Color(0xFFFDE047),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -510,7 +569,7 @@ private fun TeamColumn(
                             ) {
                                 Icon(Icons.Default.SmartToy, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Open • AI Auto-fill",
+                                    text = "Open • AI (${room.resolvedDifficulty().label})",
                                     color = Color(0xFF94A3B8),
                                     fontSize = 11.sp
                                 )

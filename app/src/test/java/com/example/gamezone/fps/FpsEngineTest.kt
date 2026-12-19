@@ -75,4 +75,37 @@ class FpsEngineTest {
         assertEquals("Tanjim", invite.hostName)
         assertEquals(15L * 60L * 1000L, FPS_ROOM_AUTO_EXPIRE_MS)
     }
+
+    @Test
+    fun `bot difficulties pickups cover waypoints and stats math behave properly`() {
+        assertTrue(BotDifficulty.HARD.moveSpeed > BotDifficulty.NORMAL.moveSpeed)
+        assertTrue(BotDifficulty.NORMAL.moveSpeed > BotDifficulty.EASY.moveSpeed)
+        assertTrue(BotDifficulty.HARD.accuracyScale > BotDifficulty.EASY.accuracyScale)
+        assertEquals(8, FpsMap.pickupSpots.size)
+        assertTrue(FpsMap.pickupSpots.any { it.type == FpsPickupType.HEALTH })
+        assertTrue(FpsMap.pickupSpots.any { it.type == FpsPickupType.AMMO })
+
+        val retreat = FpsMap.nearestCoverWaypointAwayFrom(0f, 0f, 20f, 20f)
+        // Retreat waypoint should be away from threat (smaller or negative coords relative to threat)
+        val distFromThreat = kotlin.math.hypot((retreat.first - 20f).toDouble(), (retreat.second - 20f).toDouble())
+        val startDist = kotlin.math.hypot(20.0, 20.0)
+        assertTrue(distFromThreat >= startDist * 0.8)
+
+        val stats = FpsStats(
+            userId = "u1",
+            xp = 1250,
+            level = FpsStats.computeLevel(1250),
+            kills = 10,
+            deaths = 4,
+            headshots = 5,
+            matchesPlayed = 4,
+            matchesWon = 3
+        )
+        assertEquals(3, stats.level)
+        assertEquals(2.5f, stats.kdRatio, 0.01f)
+        assertEquals(50, stats.headshotPercent)
+        assertEquals(75, stats.winRatePercent)
+        assertEquals(0.5f, stats.xpProgress, 0.01f)
+    }
 }
+

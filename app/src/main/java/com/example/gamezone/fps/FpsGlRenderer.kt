@@ -8,9 +8,9 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class FpsTracer(
     val x1: Float, val y1: Float, val z1: Float,
@@ -31,10 +31,9 @@ data class FpsSpark(
  * Real OpenGL ES 2.0 3D First-Person Shooter renderer with:
  * - Sunlit golden-blue sky gradient + horizon atmospheric fog
  * - Procedural textured 96m x 96m tactical compound (bunkers, crates, containers, arches, ramps)
- * - Soft contact ground shadows under cover & players
- * - Articulated 3D soldier models (animated walking legs, armored vest, helmet visor, weapon)
- * - Depth-cleared 3D First-Person weapon viewmodels (AKR-12 Rifle, M870 Shotgun, AWM Sniper)
- * - Blazing 3D muzzle flash, bullet tracers, and impact sparks
+ * - Toggleable soft contact ground shadows (Low/Medium/High graphics quality)
+ * - Spinning 3D Health & Ammo pickups + flying Frag Grenades
+ * - Articulated 3D soldier models & depth-cleared First-Person weapon viewmodels
  */
 class FpsGlRenderer(
     private val onFrameUpdate: (dtSec: Float, viewW: Int, viewH: Int, viewProjMatrix: FloatArray) -> Unit,
@@ -44,7 +43,6 @@ class FpsGlRenderer(
     private var texturedProgram = 0
     private var solidProgram = 0
 
-    // Textured shader locations
     private var tPosLoc = 0
     private var tUvLoc = 0
     private var tNormLoc = 0
@@ -56,7 +54,6 @@ class FpsGlRenderer(
     private var tFogFarLoc = 0
     private var tSunDirLoc = 0
 
-    // Solid shader locations
     private var sPosLoc = 0
     private var sNormLoc = 0
     private var sMvpLoc = 0
@@ -80,13 +77,11 @@ class FpsGlRenderer(
     private var height = 720
     private var lastFrameNs = 0L
 
-    // Reusable dynamic line buffer for tracers/sparks
     private val dynamicFloats = FloatArray(128 * 6)
     private val dynamicBuffer: FloatBuffer = ByteBuffer.allocateDirect(dynamicFloats.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        // Warm bright sunlit desert sky color (no dark/black background!)
         GLES20.glClearColor(0.55f, 0.74f, 0.92f, 1.0f)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthFunc(GLES20.GL_LEQUAL)
@@ -134,60 +129,47 @@ class FpsGlRenderer(
         val snap = renderStateProvider()
         val aspect = width.toFloat() / height.toFloat()
 
-        // Main FPS Perspective Camera
         Matrix.perspectiveM(projMatrix, 0, snap.fovDeg, aspect, 0.1f, 220f)
         val yawRad = Math.toRadians(snap.camYawDeg.toDouble())
         val pitchRad = Math.toRadians(snap.camPitchDeg.toDouble())
-        val lookX = (sin(yawRad) * cos(pitchRad)).toFloat()
-        val lookY = sin(pitchRad).toFloat()
-        val lookZ = (-cos(yawRad) * cos(pitchRad)).toFloat()
-
         Matrix.setLookAtM(
             viewMatrix, 0,
             snap.camX, snap.camY, snap.camZ,
-            snap.camX + lookX, snap.camY + lookY, snap.camZ + lookZ,
+            snap.camX + (sin(yawRad) * cos(pitchRad)).toFloat(),
+            snap.camY + sin(pitchRad).toFloat(),
+            snap.camZ + (-cos(yawRad) * cos(pitchRad)).toFloat(),
             0f, 1f, 0f
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        // Advance simulation + project enemy HUD tags using exact live VP matrix
         onFrameUpdate(dt, width, height, vpMatrix)
 
         val updated = renderStateProvider()
-
-        // Recompute look matrix after tick for ultra-responsive 0-lag camera feel
         Matrix.perspectiveM(projMatrix, 0, updated.fovDeg, aspect, 0.1f, 220f)
         val ry = Math.toRadians(updated.camYawDeg.toDouble())
         val rp = Math.toRadians(updated.camPitchDeg.toDouble())
-        val lx = (sin(ry) * cos(rp)).toFloat()
-        val ly = sin(rp).toFloat()
-        val lz = (-cos(ry) * cos(rp)).toFloat()
         Matrix.setLookAtM(
             viewMatrix, 0,
             updated.camX, updated.camY, updated.camZ,
-            updated.camX + lx, updated.camY + ly, updated.camZ + lz,
+            updated.camX + (sin(ry) * cos(rp)).toFloat(),
+            updated.camY + sin(rp).toFloat(),
+            updated.camZ + (-cos(ry) * cos(rp)).toFloat(),
             0f, 1f, 0f
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-        // 1. Bright sky gradient backdrop + golden sun disk
         drawSkyBackdrop(updated.camX, updated.camY, updated.camZ)
-
-        // 2. Textured 96m x 96m compound world
         drawTexturedWorld()
-
-        // 3. Soft contact ground shadows under cover & soldiers
-        drawGroundShadows(updated)
-
-        // 4. Articulated 3D players (enemies & teammates)
+        if (updated.enableShadows) {
+            drawGroundShadows(updated)
+        }
+        drawPickups(updated)
         drawPlayers(updated)
-
-        // 5. 3D Bullet tracers & impact sparks
+        drawGrenades(updated)
         drawTracersAndSparks(updated)
 
-        // 6. Depth-cleared First-Person 3D Weapon Viewmodel (hidden during full sniper scope zoom!)
         if (updated.localAlive && !(updated.isScoped && updated.weapon.isFullScope)) {
             GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
             Matrix.perspectiveM(vmProjMatrix, 0, 58f, aspect, 0.05f, 12f)
@@ -201,19 +183,16 @@ class FpsGlRenderer(
         GLES20.glUniform1f(sUseLightLoc, 0f)
         GLES20.glUniform3f(sSunDirLoc, SUN_X, SUN_Y, SUN_Z)
 
-        // Horizon warm golden-sand atmospheric band
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX, camY + 4f, camZ)
         Matrix.scaleM(modelMatrix, 0, 175f, 18f, 175f)
         drawSolidCube(0.86f, 0.80f, 0.68f, 1f)
 
-        // Upper cerulean blue daylight zenith cap
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX, camY + 44f, camZ)
         Matrix.scaleM(modelMatrix, 0, 170f, 1.5f, 170f)
         drawSolidCube(0.24f, 0.56f, 0.88f, 1f)
 
-        // Bright golden sun orb positioned in upper-right sky
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX + 68f, camY + 56f, camZ - 95f)
         Matrix.scaleM(modelMatrix, 0, 12f, 12f, 4f)
@@ -224,7 +203,7 @@ class FpsGlRenderer(
 
     private fun drawTexturedWorld() {
         GLES20.glUseProgram(texturedProgram)
-        GLES20.glUniform3f(tFogColorLoc, 0.82f, 0.78f, 0.70f) // warm sunlit desert haze
+        GLES20.glUniform3f(tFogColorLoc, 0.82f, 0.78f, 0.70f)
         GLES20.glUniform1f(tFogNearLoc, 28f)
         GLES20.glUniform1f(tFogFarLoc, 122f)
         GLES20.glUniform3f(tSunDirLoc, SUN_X, SUN_Y, SUN_Z)
@@ -243,18 +222,15 @@ class FpsGlRenderer(
             val texId = textures[mat] ?: continue
             val (buf, vertCount) = pair
             if (vertCount <= 0) continue
-
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
             GLES20.glUniform1i(tTexLoc, 0)
-
             buf.position(0)
             GLES20.glVertexAttribPointer(tPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
             buf.position(3)
             GLES20.glVertexAttribPointer(tUvLoc, 2, GLES20.GL_FLOAT, false, stride, buf)
             buf.position(5)
             GLES20.glVertexAttribPointer(tNormLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertCount)
         }
 
@@ -268,7 +244,6 @@ class FpsGlRenderer(
         GLES20.glUniform1f(sUseLightLoc, 0f)
         GLES20.glDepthMask(false)
 
-        // Subtle directional ground shadow offsets for props/crates/containers
         for (b in FpsMap.boxes) {
             if (!b.castsShadow || b.minY > 0.2f) continue
             val shift = b.h * 0.22f
@@ -278,7 +253,6 @@ class FpsGlRenderer(
             drawSolidCube(0.14f, 0.12f, 0.10f, 0.24f)
         }
 
-        // Player contact shadows
         for (p in snap.players) {
             if (!p.alive || p.uid == snap.localUid) continue
             Matrix.setIdentityM(modelMatrix, 0)
@@ -288,6 +262,72 @@ class FpsGlRenderer(
         }
 
         GLES20.glDepthMask(true)
+    }
+
+    // Renders bobbing/rotating 3D medkit and ammo crates at fixed map pickup spots
+    private fun drawPickups(snap: FpsRenderSnapshot) {
+        val tSec = (System.currentTimeMillis() % 100_000L) / 1000f
+        val spin = (tSec * 68f) % 360f
+        val bob = sin(tSec * 3.2f) * 0.12f
+
+        GLES20.glUseProgram(solidProgram)
+        GLES20.glUniform1f(sUseLightLoc, 1f)
+        GLES20.glUniform3f(sSunDirLoc, SUN_X, SUN_Y, SUN_Z)
+
+        for (ps in snap.pickups) {
+            if (!ps.available) continue
+            val sp = ps.spot
+            if (sp.type == FpsPickupType.HEALTH) {
+                // White medkit box with glowing emerald cross
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sp.x, sp.y + bob, sp.z)
+                Matrix.rotateM(modelMatrix, 0, spin, 0f, 1f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.72f, 0.52f, 0.72f)
+                drawSolidCube(0.95f, 0.98f, 0.96f, 1f)
+
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sp.x, sp.y + bob, sp.z)
+                Matrix.rotateM(modelMatrix, 0, spin, 0f, 1f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.76f, 0.18f, 0.24f)
+                drawSolidCube(0.09f, 0.84f, 0.42f, 1f)
+            } else {
+                // Tactical blue-steel ammo crate with gold lid stripe
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sp.x, sp.y + bob, sp.z)
+                Matrix.rotateM(modelMatrix, 0, spin, 0f, 1f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.76f, 0.50f, 0.54f)
+                drawSolidCube(0.16f, 0.34f, 0.56f, 1f)
+
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, sp.x, sp.y + bob + 0.27f, sp.z)
+                Matrix.rotateM(modelMatrix, 0, spin, 0f, 1f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.78f, 0.08f, 0.22f)
+                drawSolidCube(0.98f, 0.78f, 0.18f, 1f)
+            }
+        }
+    }
+
+    // Renders spinning 3D frag grenades arcing through the compound
+    private fun drawGrenades(snap: FpsRenderSnapshot) {
+        if (snap.grenades.isEmpty()) return
+        GLES20.glUseProgram(solidProgram)
+        GLES20.glUniform1f(sUseLightLoc, 1f)
+        for (g in snap.grenades) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, g.x, g.y, g.z)
+            Matrix.rotateM(modelMatrix, 0, g.spinDeg, 1f, 0.6f, 0.2f)
+            Matrix.scaleM(modelMatrix, 0, 0.26f, 0.32f, 0.26f)
+            drawSolidCube(0.24f, 0.36f, 0.18f, 1f)
+
+            // Blinking red fuse indicator band as explosion nears
+            val blink = if (g.fuseSec < 0.7f && (g.fuseSec * 12f).toInt() % 2 == 0) 1f else 0.35f
+            GLES20.glUniform1f(sUseLightLoc, 0f)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, g.x, g.y + 0.2f, g.z)
+            Matrix.scaleM(modelMatrix, 0, 0.14f, 0.14f, 0.14f)
+            drawSolidCube(1f, 0.22f, 0.12f, blink)
+            GLES20.glUniform1f(sUseLightLoc, 1f)
+        }
     }
 
     private fun drawPlayers(snap: FpsRenderSnapshot) {
@@ -310,7 +350,6 @@ class FpsGlRenderer(
             val legSwing = sin(p.walkPhase * 9f) * 20f
             val yaw = -p.yawDeg
 
-            // Helper lambda to draw soldier limb in soldier local space
             fun part(ox: Float, oy: Float, oz: Float, sx: Float, sy: Float, sz: Float, r: Float, g: Float, b: Float, rotX: Float = 0f) {
                 Matrix.setIdentityM(modelMatrix, 0)
                 Matrix.translateM(modelMatrix, 0, p.x, p.y, p.z)
@@ -321,31 +360,19 @@ class FpsGlRenderer(
                 drawSolidCube(r, g, b, 1f)
             }
 
-            // Left & right legs (dark tactical pants + boots)
             part(-0.17f, 0.38f, 0f, 0.24f, 0.74f, 0.26f, 0.18f, 0.20f, 0.24f, legSwing)
             part(0.17f, 0.38f, 0f, 0.24f, 0.74f, 0.26f, 0.18f, 0.20f, 0.24f, -legSwing)
-
-            // Armored torso / tactical vest
             part(0f, 1.06f, 0f, 0.58f, 0.68f, 0.34f, bodyR, bodyG, bodyB)
-            // Chest plate dark rig
             part(0f, 1.10f, -0.02f, 0.46f, 0.44f, 0.38f, 0.14f, 0.16f, 0.19f)
-
-            // Arms holding weapon
             part(-0.37f, 1.10f, -0.10f, 0.18f, 0.22f, 0.48f, bodyR * 0.9f, bodyG * 0.9f, bodyB * 0.9f)
             part(0.35f, 1.08f, -0.20f, 0.18f, 0.22f, 0.56f, bodyR * 0.9f, bodyG * 0.9f, bodyB * 0.9f)
-
-            // Head & helmet
-            part(0f, 1.56f, 0f, 0.34f, 0.32f, 0.34f, 0.86f, 0.70f, 0.56f) // skin
-            part(0f, 1.66f, 0.02f, 0.40f, 0.22f, 0.40f, 0.16f, 0.19f, 0.22f) // helmet
-            // Glowing team visor stripe for crisp long-range enemy vs ally readability
+            part(0f, 1.56f, 0f, 0.34f, 0.32f, 0.34f, 0.86f, 0.70f, 0.56f)
+            part(0f, 1.66f, 0.02f, 0.40f, 0.22f, 0.40f, 0.16f, 0.19f, 0.22f)
             val vr = if (isAlpha) 0.22f else 1.0f
             val vg = if (isAlpha) 0.78f else 0.56f
             val vb = if (isAlpha) 1.0f else 0.10f
             part(0f, 1.58f, -0.18f, 0.32f, 0.08f, 0.05f, vr, vg, vb)
-
-            // Enemy's 3D rifle
             part(0.24f, 1.08f, -0.56f, 0.08f, 0.10f, 0.88f, 0.11f, 0.12f, 0.14f)
-            // Muzzle flash burst when enemy recently shot
             val shotAge = System.currentTimeMillis() - p.lastShotMs
             if (shotAge in 0..70) {
                 GLES20.glUniform1f(sUseLightLoc, 0f)
@@ -362,7 +389,6 @@ class FpsGlRenderer(
         GLES20.glUniformMatrix4fv(sMvpLoc, 1, false, vpMatrix, 0)
         GLES20.glEnableVertexAttribArray(sPosLoc)
 
-        // Bullet tracers (bright golden streaks)
         var idx = 0
         for (tr in snap.tracers) {
             if (idx + 6 > dynamicFloats.size) break
@@ -379,21 +405,16 @@ class FpsGlRenderer(
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, idx / 3)
         }
 
-        // Impact sparks
         for (sp in snap.sparks) {
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, sp.x, sp.y, sp.z)
-            Matrix.scaleM(modelMatrix, 0, 0.11f, 0.11f, 0.11f)
+            Matrix.scaleM(modelMatrix, 0, 0.13f, 0.13f, 0.13f)
             drawSolidCube(sp.r, sp.g, sp.b, (sp.life * 3f).coerceIn(0f, 1f))
         }
 
         GLES20.glDisableVertexAttribArray(sPosLoc)
     }
 
-    /**
-     * Renders the sleek 3D first-person weapon viewmodel right in front of the player's eyes
-     * with walk bob, ADS centering, recoil kickback, reload tilt, and 3D muzzle flash!
-     */
     private fun drawViewmodel(snap: FpsRenderSnapshot) {
         GLES20.glUseProgram(solidProgram)
         GLES20.glUniform1f(sUseLightLoc, 1f)
@@ -401,7 +422,7 @@ class FpsGlRenderer(
 
         val ads = snap.adsBlend.coerceIn(0f, 1f)
         val bobX = sin(snap.walkPhase * 8f) * 0.018f * (1f - ads * 0.7f)
-        val bobY = kotlin.math.abs(cos(snap.walkPhase * 8f)) * 0.016f * (1f - ads * 0.7f)
+        val bobY = abs(cos(snap.walkPhase * 8f)) * 0.016f * (1f - ads * 0.7f)
         val reloadTilt = if (snap.isReloading) sin(snap.reloadProgress * Math.PI).toFloat() * 48f else 0f
         val recoilZ = snap.recoilKick * 0.14f
         val recoilRot = snap.recoilKick * 9.5f
@@ -421,53 +442,39 @@ class FpsGlRenderer(
             drawSolidCubeWithMvp(mvpMatrix, r, g, b, 1f)
         }
 
-        // Gloved tactical right hand & wrist grip
         gunPart(0.06f, -0.14f, 0.18f, 0.11f, 0.12f, 0.22f, 0.22f, 0.25f, 0.29f)
         gunPart(-0.08f, -0.10f, -0.18f, 0.10f, 0.09f, 0.18f, 0.20f, 0.23f, 0.27f)
 
         when (snap.weapon) {
             FpsWeapon.RIFLE -> {
-                // AKR-12 Tactical Assault Rifle (matte gunmetal + polymer sand accent + holographic optic)
-                gunPart(0f, 0f, 0f, 0.085f, 0.105f, 0.56f, 0.18f, 0.20f, 0.23f) // upper receiver
-                gunPart(0f, -0.02f, -0.34f, 0.065f, 0.075f, 0.36f, 0.26f, 0.28f, 0.30f) // handguard
-                gunPart(0f, 0.015f, -0.62f, 0.028f, 0.028f, 0.34f, 0.12f, 0.13f, 0.15f) // barrel
-                gunPart(0f, -0.14f, -0.10f, 0.052f, 0.22f, 0.095f, 0.13f, 0.14f, 0.16f) // curved mag
-                gunPart(0f, -0.05f, 0.28f, 0.075f, 0.11f, 0.26f, 0.36f, 0.31f, 0.24f) // desert-tan stock
-                // Holographic Red-Dot Sight
+                gunPart(0f, 0f, 0f, 0.085f, 0.105f, 0.56f, 0.18f, 0.20f, 0.23f)
+                gunPart(0f, -0.02f, -0.34f, 0.065f, 0.075f, 0.36f, 0.26f, 0.28f, 0.30f)
+                gunPart(0f, 0.015f, -0.62f, 0.028f, 0.028f, 0.34f, 0.12f, 0.13f, 0.15f)
+                gunPart(0f, -0.14f, -0.10f, 0.052f, 0.22f, 0.095f, 0.13f, 0.14f, 0.16f)
+                gunPart(0f, -0.05f, 0.28f, 0.075f, 0.11f, 0.26f, 0.36f, 0.31f, 0.24f)
                 gunPart(0f, 0.078f, -0.04f, 0.065f, 0.045f, 0.12f, 0.10f, 0.11f, 0.13f)
-                // Glowing red dot inside optic frame
                 GLES20.glUniform1f(sUseLightLoc, 0f)
                 gunPart(0f, 0.095f, -0.04f, 0.012f, 0.012f, 0.01f, 1.0f, 0.18f, 0.18f)
-                // Side amber tactical stripe
                 gunPart(-0.046f, 0.01f, -0.12f, 0.008f, 0.026f, 0.26f, 0.96f, 0.62f, 0.08f)
                 GLES20.glUniform1f(sUseLightLoc, 1f)
-                if (snap.muzzleFlashActive) {
-                    drawMuzzleFlash(0f, 0.015f, -0.84f, 0.24f)
-                }
+                if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.015f, -0.84f, 0.24f)
             }
             FpsWeapon.SHOTGUN -> {
-                // M870 Tactical Pump Shotgun (steel receiver + warm wood pump forend)
-                gunPart(0f, 0f, -0.04f, 0.095f, 0.105f, 0.50f, 0.22f, 0.24f, 0.27f) // receiver
-                gunPart(0f, 0.03f, -0.44f, 0.042f, 0.042f, 0.58f, 0.14f, 0.15f, 0.17f) // heavy barrel
-                gunPart(0f, -0.03f, -0.40f, 0.036f, 0.036f, 0.46f, 0.18f, 0.19f, 0.22f) // mag tube
-                gunPart(0f, -0.04f, -0.28f - (snap.recoilKick * 0.08f), 0.088f, 0.072f, 0.24f, 0.62f, 0.36f, 0.16f) // wood pump
-                gunPart(0f, -0.06f, 0.28f, 0.078f, 0.115f, 0.28f, 0.54f, 0.30f, 0.14f) // wood stock
-                if (snap.muzzleFlashActive) {
-                    drawMuzzleFlash(0f, 0.025f, -0.78f, 0.34f)
-                }
+                gunPart(0f, 0f, -0.04f, 0.095f, 0.105f, 0.50f, 0.22f, 0.24f, 0.27f)
+                gunPart(0f, 0.03f, -0.44f, 0.042f, 0.042f, 0.58f, 0.14f, 0.15f, 0.17f)
+                gunPart(0f, -0.03f, -0.40f, 0.036f, 0.036f, 0.46f, 0.18f, 0.19f, 0.22f)
+                gunPart(0f, -0.04f, -0.28f - (snap.recoilKick * 0.08f), 0.088f, 0.072f, 0.24f, 0.62f, 0.36f, 0.16f)
+                gunPart(0f, -0.06f, 0.28f, 0.078f, 0.115f, 0.28f, 0.54f, 0.30f, 0.14f)
+                if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.025f, -0.78f, 0.34f)
             }
             FpsWeapon.SNIPER -> {
-                // AWM Tactical Sniper Rifle (olive-steel chassis + long fluted barrel + elevated scope)
-                gunPart(0f, -0.01f, -0.02f, 0.085f, 0.105f, 0.62f, 0.28f, 0.34f, 0.24f) // olive chassis
-                gunPart(0f, 0.02f, -0.58f, 0.030f, 0.030f, 0.66f, 0.11f, 0.12f, 0.14f) // long sniper barrel
-                gunPart(0f, 0.02f, -0.92f, 0.048f, 0.048f, 0.09f, 0.15f, 0.16f, 0.18f) // muzzle brake
-                // Elevated 8x tactical scope
+                gunPart(0f, -0.01f, -0.02f, 0.085f, 0.105f, 0.62f, 0.28f, 0.34f, 0.24f)
+                gunPart(0f, 0.02f, -0.58f, 0.030f, 0.030f, 0.66f, 0.11f, 0.12f, 0.14f)
+                gunPart(0f, 0.02f, -0.92f, 0.048f, 0.048f, 0.09f, 0.15f, 0.16f, 0.18f)
                 gunPart(0f, 0.105f, -0.06f, 0.070f, 0.070f, 0.34f, 0.10f, 0.11f, 0.12f)
                 gunPart(0f, 0.105f, -0.24f, 0.092f, 0.092f, 0.08f, 0.12f, 0.13f, 0.15f)
-                gunPart(0f, -0.10f, -0.06f, 0.050f, 0.12f, 0.09f, 0.14f, 0.15f, 0.17f) // mag
-                if (snap.muzzleFlashActive) {
-                    drawMuzzleFlash(0f, 0.02f, -1.00f, 0.30f)
-                }
+                gunPart(0f, -0.10f, -0.06f, 0.050f, 0.12f, 0.09f, 0.14f, 0.15f, 0.17f)
+                if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.02f, -1.00f, 0.30f)
             }
         }
     }
@@ -504,11 +511,8 @@ class FpsGlRenderer(
         GLES20.glDisableVertexAttribArray(sNormLoc)
     }
 
-    /** Pre-builds merged static VBOs per material for zero-lag 60fps rendering of the entire 96m x 96m map. */
     private fun buildWorldGeometry() {
         val lists = FpsMaterial.entries.associateWith { ArrayList<Float>() }
-
-        // Ground floor (96m x 96m sunlit sandstone compound courtyard)
         val g = FpsMap.HALF_SIZE + 2f
         val gUv = g * 0.25f
         pushQuad(
@@ -520,26 +524,19 @@ class FpsGlRenderer(
             0f, 1f, 0f
         )
 
-        // All solid tactical boxes
         for (b in FpsMap.boxes) {
             val out = lists[b.material] ?: continue
             val s = b.uvScale
             val x0 = b.minX; val y0 = b.minY; val z0 = b.minZ
             val x1 = b.maxX; val y1 = b.maxY; val z1 = b.maxZ
             val w = b.w; val h = b.h; val d = b.d
-            // Front (+Z)
             pushQuad(out, x0, y0, z1, 0f, h * s, x1, y0, z1, w * s, h * s, x1, y1, z1, w * s, 0f, x0, y1, z1, 0f, 0f, 0f, 0f, 1f)
-            // Back (-Z)
             pushQuad(out, x1, y0, z0, 0f, h * s, x0, y0, z0, w * s, h * s, x0, y1, z0, w * s, 0f, x1, y1, z0, 0f, 0f, 0f, 0f, -1f)
-            // Right (+X)
             pushQuad(out, x1, y0, z1, 0f, h * s, x1, y0, z0, d * s, h * s, x1, y1, z0, d * s, 0f, x1, y1, z1, 0f, 0f, 1f, 0f, 0f)
-            // Left (-X)
             pushQuad(out, x0, y0, z0, 0f, h * s, x0, y0, z1, d * s, h * s, x0, y1, z1, d * s, 0f, x0, y1, z0, 0f, 0f, -1f, 0f, 0f)
-            // Top (+Y)
             pushQuad(out, x0, y1, z1, 0f, 0f, x1, y1, z1, w * s, 0f, x1, y1, z0, w * s, d * s, x0, y1, z0, 0f, d * s, 0f, 1f, 0f)
         }
 
-        // Sloped metal ramps up to mid platform & sniper nests
         for (ramp in FpsMap.ramps) {
             val out = lists[ramp.material] ?: continue
             val (x0, x1, z0, z1) = listOf(ramp.minX, ramp.maxX, ramp.minZ, ramp.maxZ)
@@ -550,15 +547,7 @@ class FpsGlRenderer(
                 "+X" -> { yA = ramp.yLow; yB = ramp.yHigh; yC = ramp.yHigh; yD = ramp.yLow }
                 else -> { yA = ramp.yHigh; yB = ramp.yLow; yC = ramp.yLow; yD = ramp.yHigh }
             }
-            pushQuad(
-                out,
-                x0, yA, z1, 0f, 0f,
-                x1, yB, z1, 2f, 0f,
-                x1, yC, z0, 2f, 2f,
-                x0, yD, z0, 0f, 2f,
-                0f, 0.92f, 0.2f
-            )
-            // Solid side skirts under ramp
+            pushQuad(out, x0, yA, z1, 0f, 0f, x1, yB, z1, 2f, 0f, x1, yC, z0, 2f, 2f, x0, yD, z0, 0f, 2f, 0f, 0.92f, 0.2f)
             pushQuad(out, x0, 0f, z1, 0f, 1f, x0, 0f, z0, 2f, 1f, x0, yD, z0, 2f, 0f, x0, yA, z1, 0f, 0f, -1f, 0f, 0f)
             pushQuad(out, x1, 0f, z0, 0f, 1f, x1, 0f, z1, 2f, 1f, x1, yB, z1, 2f, 0f, x1, yC, z0, 0f, 0f, 1f, 0f, 0f)
         }
@@ -646,7 +635,6 @@ class FpsGlRenderer(
     }
 
     companion object {
-        // Warm golden afternoon sun vector
         private const val SUN_X = 0.52f
         private const val SUN_Y = 0.78f
         private const val SUN_Z = -0.35f
@@ -661,7 +649,6 @@ class FpsGlRenderer(
             varying vec3 vNorm;
             varying float vDist;
             void main() {
-                vec4 worldPos = uModel * vec4(aPos, 1.0);
                 gl_Position = uMvp * vec4(aPos, 1.0);
                 vUv = aUv;
                 vNorm = aNorm;
@@ -683,7 +670,6 @@ class FpsGlRenderer(
                 vec4 tex = texture2D(uTex, vUv);
                 vec3 n = normalize(vNorm);
                 float ndl = max(dot(n, normalize(uSunDir)), 0.0);
-                // Hemisphere sky/ground ambient bounce for crisp daylight realism
                 float hemi = (n.y * 0.5 + 0.5) * 0.34 + 0.42;
                 vec3 light = vec3(1.0, 0.96, 0.88) * (ndl * 0.48) + vec3(0.86, 0.90, 0.98) * hemi;
                 vec3 litColor = tex.rgb * clamp(light, 0.35, 1.25);
@@ -753,7 +739,10 @@ data class FpsRenderSnapshot(
     val walkPhase: Float,
     val recoilKick: Float,
     val muzzleFlashActive: Boolean,
+    val enableShadows: Boolean,
     val players: List<FpsPlayerState>,
+    val pickups: List<FpsPickupState>,
+    val grenades: List<FpsGrenade>,
     val tracers: List<FpsTracer>,
     val sparks: List<FpsSpark>
 )

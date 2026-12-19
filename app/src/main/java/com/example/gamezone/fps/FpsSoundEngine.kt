@@ -29,6 +29,9 @@ class FpsSoundEngine {
     private val killPcm by lazy { synthKillChime() }
     private val footstepPcm by lazy { synthFootstep() }
     private val victoryPcm by lazy { synthVictoryFanfare() }
+    private val explosionPcm by lazy { synthExplosion() }
+    private val pickupPcm by lazy { synthPickupChime() }
+    private val uavPcm by lazy { synthUavPing() }
 
     fun unlock() {
         executor.execute {
@@ -49,6 +52,9 @@ class FpsSoundEngine {
     fun playKill() = playAsync(killPcm)
     fun playFootstep() = playAsync(footstepPcm)
     fun playVictory() = playAsync(victoryPcm)
+    fun playExplosion() = playAsync(explosionPcm)
+    fun playPickup() = playAsync(pickupPcm)
+    fun playUavOnline() = playAsync(uavPcm)
 
     fun release() {
         runCatching { executor.shutdownNow() }
@@ -177,10 +183,8 @@ class FpsSoundEngine {
         return out
     }
 
-    private fun synthKillChime(): ShortArray {
-        val notes = listOf(659.25 to 0.0f, 987.77 to 0.09f)
-        return synthChime(notes, 0.26f, 0.28)
-    }
+    private fun synthKillChime(): ShortArray =
+        synthChime(listOf(659.25 to 0.0f, 987.77 to 0.09f), 0.26f, 0.28)
 
     private fun synthFootstep(): ShortArray {
         val n = (sampleRate * 0.06f).toInt()
@@ -194,10 +198,30 @@ class FpsSoundEngine {
         return out
     }
 
-    private fun synthVictoryFanfare(): ShortArray {
-        val notes = listOf(523.25 to 0f, 659.25 to 0.12f, 783.99 to 0.24f, 1046.5 to 0.38f)
-        return synthChime(notes, 0.80f, 0.32)
+    private fun synthVictoryFanfare(): ShortArray =
+        synthChime(listOf(523.25 to 0f, 659.25 to 0.12f, 783.99 to 0.24f, 1046.5 to 0.38f), 0.80f, 0.32)
+
+    // Deep punchy frag grenade detonation (~580ms)
+    private fun synthExplosion(): ShortArray {
+        val n = (sampleRate * 0.58f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(77)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val rumble = sin(2.0 * PI * (82.0 - 44.0 * (t / 0.58)) * t) * exp(-t * 5.2)
+            val blast = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 6.8)
+            out[i] = clamp((rumble * 0.82 + blast * 0.70) * 0.45)
+        }
+        return out
     }
+
+    // Bright pickup confirmation chime (~240ms)
+    private fun synthPickupChime(): ShortArray =
+        synthChime(listOf(587.33 to 0f, 880.0 to 0.08f), 0.24f, 0.25)
+
+    // High-tech UAV radar activation double-ping (~380ms)
+    private fun synthUavPing(): ShortArray =
+        synthChime(listOf(1046.5 to 0f, 1318.5 to 0.11f, 1567.98 to 0.22f), 0.38f, 0.28)
 
     private fun synthChime(notes: List<Pair<Double, Float>>, totalSec: Float, vol: Double): ShortArray {
         val n = (sampleRate * totalSec).toInt()

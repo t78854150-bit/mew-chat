@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.opengl.GLSurfaceView
-import android.view.MotionEvent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,8 +37,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -50,6 +56,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +67,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -75,16 +85,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private fun Context.findActivity(): Activity? {
     var cur: Context? = this
@@ -95,13 +103,41 @@ private fun Context.findActivity(): Activity? {
     return null
 }
 
+private fun triggerHaptic(context: Context, kind: FpsGameEngine.HapticKind, enabled: Boolean) {
+    if (!enabled) return
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        if (!vibrator.hasVibrator()) return
+        val (ms, amp) = when (kind) {
+            FpsGameEngine.HapticKind.SHOOT -> 18L to 90
+            FpsGameEngine.HapticKind.HIT -> 24L to 140
+            FpsGameEngine.HapticKind.HEADSHOT -> 45L to 230
+            FpsGameEngine.HapticKind.DAMAGE -> 65L to 200
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(ms, amp))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(ms)
+        }
+    }
+}
+
 @Composable
 fun FpsGameScreen(
     roomId: String,
     matchSize: FpsMatchSize,
     localUid: String,
     localName: String,
+    localAvatarBase64: String = "",
     localTeam: FpsTeam,
+    initialBotDifficulty: BotDifficulty = BotDifficulty.NORMAL,
     isOnline: Boolean,
     soundEnabled: Boolean,
     onToggleSound: () -> Unit,
@@ -109,9 +145,14 @@ fun FpsGameScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activity = remember(context) { context.findActivity() }
     val sound = remember { FpsSoundEngine() }
     val repo = remember(context) { FpsRepository(context.applicationContext) }
+    val settingsStore = remember(context) { FpsSettingsStore(context.applicationContext) }
+    val fpsSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = FpsSettings())
+    val latestVibration by rememberUpdatedState(fpsSettings.vibrationEnabled)
+    val latestLeftHanded by rememberUpdatedState(fpsSettings.leftHanded)
 
     LaunchedEffect(soundEnabled) {
         sound.soundEnabled = soundEnabled
@@ -139,6 +180,7 @@ fun FpsGameScreen(
     }
 
     var isHost by remember { mutableStateOf(!isOnline) }
+    var engineRef: FpsGameEngine? = null
     val engine = remember(roomId, matchSize, localUid) {
         FpsGameEngine(
             localUid = localUid,
@@ -147,6 +189,7 @@ fun FpsGameScreen(
             matchSize = matchSize,
             isOnline = isOnline,
             isHost = !isOnline,
+            initialBotDifficulty = initialBotDifficulty,
             sound = sound,
             onOnlineDamageEvent = { victimUid, dmg, killerName, headshot, weaponName ->
                 if (isOnline) {
@@ -156,24 +199,47 @@ fun FpsGameScreen(
                             victimUid = victimUid,
                             damage = dmg,
                             killerName = killerName,
-                            killerTeam = localTeam,
+                            killerTeam = engineRef?.getLocalPlayerState()?.team ?: localTeam,
                             headshot = headshot,
                             weaponName = weaponName
                         )
                     }
                 }
+            },
+            onOnlineGrenadeThrown = { csv ->
+                if (isOnline) {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        val me = engineRef?.getLocalPlayerState() ?: return@launch
+                        repo.pushPlayerState(
+                            roomId = roomId,
+                            localState = me,
+                            grenadeEvent = csv
+                        )
+                    }
+                }
+            },
+            onHapticEvent = { kind ->
+                triggerHaptic(context.applicationContext, kind, latestVibration)
             }
         )
     }
+    engineRef = engine
 
-    // Online Firestore sync loop (observe room + push player packet ~6Hz for crisp low-latency play)
+    // Apply live DataStore settings changes immediately to the simulation engine
+    LaunchedEffect(fpsSettings) {
+        engine.settings = fpsSettings
+    }
+
+    // Online Firestore sync loop (observe room + push player/bot/pickup packet ~6Hz)
     LaunchedEffect(isOnline, roomId) {
         if (!isOnline) return@LaunchedEffect
         var initialized = false
         launch {
             repo.observeRoom(roomId).collect { doc ->
                 if (doc == null) return@collect
-                isHost = doc.hostUid == localUid
+                val hostNow = doc.hostUid == localUid
+                isHost = hostNow
+                engine.isHost = hostNow
                 if (!initialized) {
                     initialized = true
                     val teams = doc.memberUids.associateWith { doc.playerTeam(it) }
@@ -191,6 +257,7 @@ fun FpsGameScreen(
                 extraBots = if (isHost) engine.getBotStatesForSync() else emptyMap(),
                 alphaScore = if (isHost) engine.hudState.alphaScore else null,
                 bravoScore = if (isHost) engine.hudState.bravoScore else null,
+                pickupMask = if (isHost) engine.encodePickupMask() else null,
                 finishedWinner = if (isHost && engine.hudState.matchFinished) engine.hudState.winnerTeam else null
             )
         }
@@ -204,8 +271,39 @@ fun FpsGameScreen(
         }
     }
 
+    // Persist XP, level, and combat stats once per completed match
+    var statsSaved by remember(roomId) { mutableStateOf(false) }
+    var earnedXp by remember(roomId) { mutableStateOf<Int?>(null) }
+    var updatedLevel by remember(roomId) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(hud.matchFinished) {
+        if (hud.matchFinished && !statsSaved) {
+            statsSaved = true
+            val won = hud.winnerTeam == hud.localTeam
+            repo.saveMatchResultStats(
+                uid = localUid,
+                displayName = localName,
+                avatarBase64 = localAvatarBase64,
+                kills = hud.myKills,
+                deaths = hud.myDeaths,
+                headshots = hud.myHeadshots,
+                shotsHit = hud.myShotsHit,
+                won = won,
+                bestStreak = hud.myBestStreak
+            ).onSuccess { (stats, xpGain) ->
+                earnedXp = xpGain
+                updatedLevel = stats.level
+            }
+        }
+    }
+
     var showPauseMenu by remember { mutableStateOf(false) }
-    BackHandler { showPauseMenu = !showPauseMenu }
+    var showSettingsOverlay by remember { mutableStateOf(false) }
+    BackHandler {
+        when {
+            showSettingsOverlay -> showSettingsOverlay = false
+            else -> showPauseMenu = !showPauseMenu
+        }
+    }
 
     // Joystick thumb state
     var joyDx by remember { mutableFloatStateOf(0f) }
@@ -232,15 +330,20 @@ fun FpsGameScreen(
             }
         )
 
-        // 2. Right-half 360° Touch Look/Aim Drag Surface
+        // 2. Touch Look/Aim Drag Surface (flips side for left-handed layout)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (down.position.x < size.width * 0.36f) return@awaitEachGesture
-                        var activeId = down.id
+                        val inLookZone = if (latestLeftHanded) {
+                            down.position.x <= size.width * 0.64f
+                        } else {
+                            down.position.x >= size.width * 0.36f
+                        }
+                        if (!inLookZone) return@awaitEachGesture
+                        val activeId = down.id
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == activeId } ?: break
@@ -288,7 +391,7 @@ fun FpsGameScreen(
             }
         }
 
-        // 4. Sniper Full-Screen Scope Overlay (AWM Standoff 2 / CS Style)
+        // 4. Sniper Full-Screen Scope or Dynamic CS Crosshair + Hit-Marker + Directional Damage Arc
         if (hud.isScoped && hud.weapon.isFullScope && hud.alive) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
@@ -297,21 +400,14 @@ fun FpsGameScreen(
                 val cy = h * 0.5f
                 val radius = h * 0.44f
 
-                // Outer black scope mask with circular lens hole
-                val outer = Path().apply {
-                    addRect(androidx.compose.ui.geometry.Rect(0f, 0f, w, h))
-                }
-                val hole = Path().apply {
-                    addOval(androidx.compose.ui.geometry.Rect(cx - radius, cy - radius, cx + radius, cy + radius))
-                }
+                val outer = Path().apply { addRect(Rect(0f, 0f, w, h)) }
+                val hole = Path().apply { addOval(Rect(cx - radius, cy - radius, cx + radius, cy + radius)) }
                 drawPath(
-                    path = Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, outer, hole),
+                    path = Path.combine(PathOperation.Difference, outer, hole),
                     color = Color.Black
                 )
-                // Lens glass rim
                 drawCircle(Color(0xFF1E293B), radius, Offset(cx, cy), style = Stroke(width = 8f))
                 drawCircle(Color(0xFF38BDF8).copy(alpha = 0.35f), radius - 4f, Offset(cx, cy), style = Stroke(width = 2f))
-                // Fine tactical sniper crosshairs + mil-dots
                 drawLine(Color.Black, Offset(cx - radius, cy), Offset(cx + radius, cy), strokeWidth = 2.2f)
                 drawLine(Color.Black, Offset(cx, cy - radius), Offset(cx, cy + radius), strokeWidth = 2.2f)
                 for (i in 1..4) {
@@ -324,7 +420,6 @@ fun FpsGameScreen(
                 drawCircle(Color(0xFFEF4444), 4.5f, Offset(cx, cy))
             }
         } else if (hud.alive) {
-            // Standard crisp CS / Standoff 2 dynamic Crosshair + Hit-Marker
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width * 0.5f
                 val cy = size.height * 0.5f
@@ -350,6 +445,27 @@ fun FpsGameScreen(
             }
         }
 
+        // Red directional damage arc pointing toward where incoming damage came from
+        if (hud.damageIndicator.alpha > 0.04f && hud.alive) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                val r = (size.height * 0.24f).coerceIn(68f, 130f)
+                val sweep = 46f
+                // 0 deg = front (-90 in Canvas arc coords), so offset by -90f
+                val startAngle = hud.damageIndicator.relativeAngleDeg - 90f - (sweep * 0.5f)
+                drawArc(
+                    color = Color(0xFFEF4444).copy(alpha = hud.damageIndicator.alpha.coerceIn(0f, 0.92f)),
+                    startAngle = startAngle,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(width = 10f, cap = StrokeCap.Round)
+                )
+            }
+        }
+
         // 5. Damage Red Screen-Edge Vignette
         if (hud.damageFlashAlpha > 0.05f) {
             Box(
@@ -363,37 +479,100 @@ fun FpsGameScreen(
             )
         }
 
-        // 6. Top-Left Mini-Map Radar
-        FpsMiniMapRadar(
-            hud = hud,
+        // 6. Top-Left Mini-Map Radar (Pickups + Pulsing UAV Sweep) + Optional FPS Counter
+        Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(12.dp)
-                .size(92.dp)
-        )
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FpsMiniMapRadar(
+                hud = hud,
+                modifier = Modifier.size(96.dp)
+            )
+            if (fpsSettings.showFps) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
+                    modifier = Modifier.testTag("fps_counter_pill")
+                ) {
+                    Text(
+                        text = "${hud.fpsEstimate} FPS",
+                        color = if (hud.fpsEstimate >= 45) Color(0xFF4ADE80) else Color(0xFFFDE047),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
 
-        // 7. Top-Center Team Scoreboard (Blue CT vs Amber T + Timer)
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xFF0F172A).copy(alpha = 0.78f),
+        // 7. Top-Center Team Scoreboard + UAV Banner + Pickup Toast
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 10.dp)
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF0F172A).copy(alpha = 0.78f),
+                modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
             ) {
-                Text("CT ${hud.alphaScore}", color = FpsTeam.ALPHA.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val m = hud.timeLeftSec / 60
-                    val s = hud.timeLeftSec % 60
-                    Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("FIRST TO ${hud.targetKills}", color = Color(0xFFCBD5E1), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("CT ${hud.alphaScore}", color = FpsTeam.ALPHA.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val m = hud.timeLeftSec / 60
+                        val s = hud.timeLeftSec % 60
+                        Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("FIRST TO ${hud.targetKills}", color = Color(0xFFCBD5E1), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("${hud.bravoScore} T", color = FpsTeam.BRAVO.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
                 }
-                Text("${hud.bravoScore} T", color = FpsTeam.BRAVO.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
+            }
+
+            if (hud.uavRemainingSec > 0f) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF0284C7).copy(alpha = 0.88f),
+                    modifier = Modifier
+                        .border(1.dp, Color(0xFFBAE6FD), CircleShape)
+                        .testTag("fps_uav_active_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.Radar, contentDescription = null, tint = Color(0xFFFDE047), modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (hud.uavBannerAlpha > 0.25f) "UAV ONLINE • ${hud.uavRemainingSec.toInt()}s" else "UAV ${hud.uavRemainingSec.toInt()}s",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            if (hud.pickupBannerAlpha > 0.08f && hud.pickupBannerText.isNotBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF065F46).copy(alpha = hud.pickupBannerAlpha.coerceIn(0f, 0.9f))
+                ) {
+                    Text(
+                        text = hud.pickupBannerText,
+                        color = Color(0xFFECFDF5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
+                }
             }
         }
 
@@ -442,12 +621,12 @@ fun FpsGameScreen(
             }
         }
 
-        // 9. Left-Thumb Smooth Move Joystick
+        // 9. Smooth Move Joystick (flips to BottomEnd in Left-Handed mode)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 24.dp, bottom = 22.dp)
+                .align(if (fpsSettings.leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
                 .size(124.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.14f))
@@ -490,7 +669,7 @@ fun FpsGameScreen(
             )
         }
 
-        // 10. Bottom-Center HP Bar + Weapon Switcher + Live Ammo
+        // 10. Bottom-Center HP Bar + Weapon Switcher + Live Ammo + Killstreak progress
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -509,7 +688,7 @@ fun FpsGameScreen(
                     progress = { (hud.hp / 100f).coerceIn(0f, 1f) },
                     color = if (hud.hp > 35) Color(0xFF22C55E) else Color(0xFFEF4444),
                     trackColor = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier.width(120.dp).height(7.dp).clip(CircleShape)
+                    modifier = Modifier.width(116.dp).height(7.dp).clip(CircleShape)
                 )
                 Text(
                     text = if (hud.isReloading) "RELOAD…" else "${hud.ammoInMag}/${hud.weapon.magSize}",
@@ -548,14 +727,14 @@ fun FpsGameScreen(
             }
         }
 
-        // 11. Right-Side Tactical Action Buttons (Fire, Scope/ADS, Jump, Crouch, Reload)
+        // 11. Tactical Action Buttons (Fire, Scope/ADS, Jump, Crouch, Reload, Frag Grenade)
         Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 18.dp)
-                .size(168.dp)
+                .align(if (fpsSettings.leftHanded) Alignment.BottomStart else Alignment.BottomEnd)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .size(182.dp)
         ) {
-            // Big FIRE Button (hold for continuous auto-fire!)
+            // Big FIRE Button
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -587,7 +766,7 @@ fun FpsGameScreen(
                 color = if (hud.isScoped) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.72f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 8.dp, top = 4.dp)
+                    .padding(end = 6.dp, top = 6.dp)
                     .size(52.dp)
                     .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
                     .clickable { engine.toggleScope() }
@@ -603,13 +782,45 @@ fun FpsGameScreen(
                 }
             }
 
+            // Frag Grenade Throw Button with remaining count
+            Surface(
+                shape = CircleShape,
+                color = if (hud.grenadesLeft > 0) Color(0xFF065F46).copy(alpha = 0.88f) else Color(0xFF1E293B).copy(alpha = 0.6f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(x = (-18).dp, y = 2.dp)
+                    .size(48.dp)
+                    .border(
+                        1.2.dp,
+                        if (hud.grenadesLeft > 0) Color(0xFF34D399) else Color(0xFF475569),
+                        CircleShape
+                    )
+                    .clickable(enabled = hud.grenadesLeft > 0) { engine.requestThrowGrenade() }
+                    .testTag("fps_grenade_button")
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Icon(
+                        Icons.Default.LocalFireDepartment,
+                        contentDescription = "Throw Frag Grenade",
+                        tint = if (hud.grenadesLeft > 0) Color(0xFFFDE047) else Color(0xFF64748B),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "x${hud.grenadesLeft}",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
             // Reload Button
             Surface(
                 shape = CircleShape,
                 color = Color(0xFF0F172A).copy(alpha = 0.72f),
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 16.dp, top = 22.dp)
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp, bottom = 24.dp)
                     .size(48.dp)
                     .border(1.2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
                     .clickable { engine.startReload() }
@@ -626,7 +837,7 @@ fun FpsGameScreen(
                 color = Color(0xFF0F172A).copy(alpha = 0.72f),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(bottom = 14.dp, start = 4.dp)
+                    .padding(bottom = 14.dp, start = 12.dp)
                     .size(50.dp)
                     .border(1.2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
                     .clickable { engine.requestJump() }
@@ -643,7 +854,7 @@ fun FpsGameScreen(
                 color = if (hud.isCrouching) Color(0xFF38BDF8) else Color(0xFF0F172A).copy(alpha = 0.72f),
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .offset(x = (-54).dp, y = 26.dp)
+                    .offset(x = (-48).dp, y = 32.dp)
                     .size(48.dp)
                     .border(1.2.dp, Color.White.copy(alpha = 0.5f), CircleShape)
                     .clickable { engine.toggleCrouch() }
@@ -660,32 +871,58 @@ fun FpsGameScreen(
             }
         }
 
-        // 12. Respawn Overlay
+        // 12. Death Recap + Respawn Countdown Overlay
         if (!hud.alive && !hud.matchFinished) {
+            val recap = hud.deathRecap
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f)),
+                    .background(Color.Black.copy(alpha = 0.50f)),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF0F172A).copy(alpha = 0.9f),
-                    modifier = Modifier.border(1.5.dp, Color(0xFFEF4444), RoundedCornerShape(18.dp))
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF0F172A).copy(alpha = 0.94f),
+                    modifier = Modifier
+                        .widthIn(min = 270.dp, max = 380.dp)
+                        .border(1.5.dp, Color(0xFFEF4444), RoundedCornerShape(20.dp))
+                        .testTag("fps_death_recap_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text("ELIMINATED", color = Color(0xFFF87171), fontSize = 20.sp, fontWeight = FontWeight.Black)
-                        Text("Respawning in ${hud.respawnSec}s…", color = Color.White, fontSize = 14.sp)
+                        if (recap != null) {
+                            Text(
+                                text = "By ${recap.killerName}",
+                                color = recap.killerTeam.color,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF1E293B)
+                            ) {
+                                Text(
+                                    text = if (recap.headshot) "${recap.weaponName} • HEADSHOT" else recap.weaponName,
+                                    color = if (recap.headshot) Color(0xFFFDE047) else Color(0xFFE2E8F0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text("Respawning in ${hud.respawnSec}s…", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // 13. Pause / Exit Menu
-        if (showPauseMenu) {
+        // 13. Pause / Exit Menu (now includes Settings button)
+        if (showPauseMenu && !showSettingsOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -703,8 +940,13 @@ fun FpsGameScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text("Strike Zone 3D", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-                        Text("Kills: ${hud.myKills} • Deaths: ${hud.myDeaths}", color = Color(0xFFFDE047), fontSize = 13.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "K: ${hud.myKills} • D: ${hud.myDeaths} • HS: ${hud.myHeadshots} • Streak: ${hud.myStreak}",
+                            color = Color(0xFFFDE047),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { showPauseMenu = false },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
@@ -712,13 +954,22 @@ fun FpsGameScreen(
                             ) {
                                 Text("Resume", fontWeight = FontWeight.Bold)
                             }
+                            Button(
+                                onClick = { showSettingsOverlay = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF0F172A)),
+                                modifier = Modifier.height(48.dp).testTag("fps_open_settings_button")
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Settings", fontWeight = FontWeight.Bold)
+                            }
                             if (isOnline) {
                                 Button(
                                     onClick = { showPauseMenu = false; onMinimizeToChat() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF0F172A)),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1)),
                                     modifier = Modifier.height(48.dp)
                                 ) {
-                                    Text("Minimize to Chat", fontWeight = FontWeight.Bold)
+                                    Text("Chat", fontWeight = FontWeight.Bold)
                                 }
                             }
                             Button(
@@ -734,7 +985,24 @@ fun FpsGameScreen(
             }
         }
 
-        // 14. Victory / Match Scoreboard Overlay
+        // 13b. Live DataStore-Backed FPS Settings Overlay
+        if (showSettingsOverlay) {
+            FpsSettingsOverlay(
+                settings = fpsSettings,
+                onUpdate = { next ->
+                    engine.settings = next
+                    scope.launch { settingsStore.save(next) }
+                },
+                onResetDefaults = {
+                    val defaults = FpsSettings()
+                    engine.settings = defaults
+                    scope.launch { settingsStore.save(defaults) }
+                },
+                onClose = { showSettingsOverlay = false }
+            )
+        }
+
+        // 14. Victory / Match Scoreboard Overlay + XP Earned & Level Badge
         if (hud.matchFinished) {
             val won = hud.winnerTeam == hud.localTeam
             Box(
@@ -753,7 +1021,7 @@ fun FpsGameScreen(
                     Column(
                         modifier = Modifier.padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = if (won) "VICTORY!" else "DEFEAT",
@@ -767,6 +1035,21 @@ fun FpsGameScreen(
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
+                        if (earnedXp != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFF59E0B).copy(alpha = 0.2f),
+                                modifier = Modifier.border(1.dp, Color(0xFFFDE047), CircleShape)
+                            ) {
+                                Text(
+                                    text = "+${earnedXp} XP Earned" + (updatedLevel?.let { "  •  LVL $it" } ?: ""),
+                                    color = Color(0xFFFDE047),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                             hud.scoreboard.take(8).forEach { p ->
                                 Row(
@@ -799,17 +1082,33 @@ fun FpsGameScreen(
 
 @Composable
 private fun FpsMiniMapRadar(hud: FpsHudState, modifier: Modifier = Modifier) {
+    val uavActive = hud.uavRemainingSec > 0f
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF0F172A).copy(alpha = 0.72f),
-        modifier = modifier.border(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+        color = Color(0xFF0F172A).copy(alpha = 0.78f),
+        modifier = modifier.border(
+            width = if (uavActive) 1.8.dp else 1.2.dp,
+            color = if (uavActive) Color(0xFFFDE047) else Color(0xFF38BDF8).copy(alpha = 0.5f),
+            shape = RoundedCornerShape(12.dp)
+        )
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
             val w = size.width
-            val h = size.height
             val scale = w / (FpsMap.HALF_SIZE * 2f)
             fun toMap(wx: Float, wz: Float): Offset =
                 Offset((wx + FpsMap.HALF_SIZE) * scale, (wz + FpsMap.HALF_SIZE) * scale)
+
+            // Pulsing radar sweep rings during UAV killstreak
+            if (uavActive) {
+                val pulse = ((System.currentTimeMillis() % 1100L) / 1100f)
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                drawCircle(
+                    color = Color(0xFFFDE047).copy(alpha = (1f - pulse) * 0.5f),
+                    radius = (size.width * 0.55f) * pulse,
+                    center = center,
+                    style = Stroke(width = 1.8f)
+                )
+            }
 
             // Draw map cover blocks
             for (b in FpsMap.boxes) {
@@ -821,15 +1120,30 @@ private fun FpsMiniMapRadar(hud: FpsHudState, modifier: Modifier = Modifier) {
                 )
             }
 
-            // Draw teammates (always) & enemies when close/visible
+            // Draw available health (+) and ammo (square) pickups
+            for (pk in hud.minimapPickups) {
+                if (!pk.available) continue
+                val pt = toMap(pk.spot.x, pk.spot.z)
+                if (pk.spot.type == FpsPickupType.HEALTH) {
+                    drawLine(Color(0xFF4ADE80), Offset(pt.x - 2.6f, pt.y), Offset(pt.x + 2.6f, pt.y), 1.8f)
+                    drawLine(Color(0xFF4ADE80), Offset(pt.x, pt.y - 2.6f), Offset(pt.x, pt.y + 2.6f), 1.8f)
+                } else {
+                    drawRect(Color(0xFFFDE047), topLeft = Offset(pt.x - 2f, pt.y - 2f), size = Size(4f, 4f))
+                }
+            }
+
+            // Draw teammates always; draw all enemies loudly when UAV is active
             for (p in hud.minimapPlayers) {
                 if (!p.alive) continue
                 val pt = toMap(p.x, p.z)
                 val isAlly = p.team == hud.localTeam
                 if (isAlly) {
                     drawCircle(Color(0xFF38BDF8), radius = 3.2f, center = pt)
+                } else if (uavActive) {
+                    drawCircle(Color(0xFFEF4444).copy(alpha = 0.45f), radius = 5.4f, center = pt)
+                    drawCircle(Color(0xFFEF4444), radius = 3.1f, center = pt)
                 } else {
-                    drawCircle(Color(0xFFF59E0B), radius = 3.0f, center = pt)
+                    drawCircle(Color(0xFFF59E0B), radius = 2.8f, center = pt)
                 }
             }
 

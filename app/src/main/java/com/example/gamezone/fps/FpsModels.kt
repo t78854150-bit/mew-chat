@@ -4,6 +4,182 @@ import androidx.compose.ui.graphics.Color
 import com.google.firebase.Timestamp
 
 const val FPS_ROOM_AUTO_EXPIRE_MS = 15L * 60L * 1000L
+const val FPS_PICKUP_RESPAWN_MS = 18_000L
+const val FPS_UAV_STREAK_REQ = 3
+const val FPS_UAV_DURATION_SEC = 10f
+const val FPS_GRENADE_MAX = 2
+const val FPS_GRENADE_RADIUS = 8.5f
+const val FPS_GRENADE_MAX_DMG = 105
+const val FPS_GRENADE_FUSE_SEC = 1.65f
+
+// Bot difficulty presets controlling reaction speed, accuracy, movement, and burst cadence
+enum class BotDifficulty(
+    val key: String,
+    val label: String,
+    val reactionMinMs: Long,
+    val reactionMaxMs: Long,
+    val accuracyScale: Float,
+    val moveSpeed: Float,
+    val burstCount: Int,
+    val burstGapMs: Long,
+    val burstCooldownMinMs: Long,
+    val burstCooldownMaxMs: Long
+) {
+    EASY(
+        key = "EASY",
+        label = "Easy",
+        reactionMinMs = 650L,
+        reactionMaxMs = 1100L,
+        accuracyScale = 0.55f,
+        moveSpeed = 3.6f,
+        burstCount = 2,
+        burstGapMs = 210L,
+        burstCooldownMinMs = 950L,
+        burstCooldownMaxMs = 1450L
+    ),
+    NORMAL(
+        key = "NORMAL",
+        label = "Normal",
+        reactionMinMs = 360L,
+        reactionMaxMs = 680L,
+        accuracyScale = 0.85f,
+        moveSpeed = 4.9f,
+        burstCount = 3,
+        burstGapMs = 150L,
+        burstCooldownMinMs = 600L,
+        burstCooldownMaxMs = 980L
+    ),
+    HARD(
+        key = "HARD",
+        label = "Hard",
+        reactionMinMs = 160L,
+        reactionMaxMs = 340L,
+        accuracyScale = 1.22f,
+        moveSpeed = 5.9f,
+        burstCount = 4,
+        burstGapMs = 115L,
+        burstCooldownMinMs = 380L,
+        burstCooldownMaxMs = 680L
+    );
+
+    companion object {
+        fun fromKey(raw: String?): BotDifficulty =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+// Live graphics preset controlling shadows and particle counts
+enum class GraphicsQuality(
+    val key: String,
+    val label: String,
+    val enableShadows: Boolean,
+    val sparkMultiplier: Float
+) {
+    LOW("LOW", "Low", enableShadows = false, sparkMultiplier = 0.35f),
+    MEDIUM("MEDIUM", "Medium", enableShadows = true, sparkMultiplier = 0.7f),
+    HIGH("HIGH", "High", enableShadows = true, sparkMultiplier = 1.25f);
+
+    companion object {
+        fun fromKey(raw: String?): GraphicsQuality =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: HIGH
+    }
+}
+
+// DataStore-persisted player FPS controls and display preferences
+data class FpsSettings(
+    val lookSensitivity: Float = 0.22f,
+    val adsSensitivity: Float = 0.12f,
+    val baseFovDeg: Float = 72f,
+    val invertY: Boolean = false,
+    val graphicsQuality: GraphicsQuality = GraphicsQuality.HIGH,
+    val leftHanded: Boolean = false,
+    val showFps: Boolean = true,
+    val vibrationEnabled: Boolean = true
+)
+
+enum class FpsPickupType(val key: String, val label: String) {
+    HEALTH("HEALTH", "+HP"),
+    AMMO("AMMO", "AMMO")
+}
+
+data class FpsPickupSpot(
+    val id: Int,
+    val type: FpsPickupType,
+    val x: Float,
+    val y: Float,
+    val z: Float
+)
+
+data class FpsPickupState(
+    val spot: FpsPickupSpot,
+    val available: Boolean = true,
+    val respawnAtMs: Long = 0L
+)
+
+// Active parabolic 3D frag grenade projectile
+data class FpsGrenade(
+    val id: Long,
+    val ownerUid: String,
+    val ownerName: String,
+    val ownerTeam: FpsTeam,
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var fuseSec: Float = FPS_GRENADE_FUSE_SEC,
+    var spinDeg: Float = 0f,
+    val isRemoteVisualOnly: Boolean = false
+)
+
+// Red arc indicator pointing toward the world direction of incoming damage
+data class FpsDamageIndicator(
+    val relativeAngleDeg: Float = 0f,
+    val alpha: Float = 0f
+)
+
+// Shown during respawn wait so players know who eliminated them and with what weapon
+data class FpsDeathRecap(
+    val killerName: String = "",
+    val killerTeam: FpsTeam = FpsTeam.BRAVO,
+    val weaponName: String = "RIFLE",
+    val headshot: Boolean = false
+)
+
+// Firestore-backed XP, level, and combat stats for global leaderboard
+data class FpsStats(
+    val userId: String = "",
+    val displayName: String = "Player",
+    val avatarBase64: String = "",
+    val xp: Int = 0,
+    val level: Int = 1,
+    val kills: Int = 0,
+    val deaths: Int = 0,
+    val headshots: Int = 0,
+    val shotsHit: Int = 0,
+    val matchesPlayed: Int = 0,
+    val matchesWon: Int = 0,
+    val bestStreak: Int = 0,
+    val updatedAt: Timestamp? = null
+) {
+    val kdRatio: Float
+        get() = if (deaths <= 0) kills.toFloat() else kills.toFloat() / deaths.toFloat()
+
+    val headshotPercent: Int
+        get() = if (kills <= 0) 0 else ((headshots * 100f) / kills).toInt().coerceIn(0, 100)
+
+    val winRatePercent: Int
+        get() = if (matchesPlayed <= 0) 0 else ((matchesWon * 100f) / matchesPlayed).toInt().coerceIn(0, 100)
+
+    val xpPerLevel: Int get() = 500
+    val xpIntoLevel: Int get() = xp % xpPerLevel
+    val xpProgress: Float get() = (xpIntoLevel.toFloat() / xpPerLevel).coerceIn(0f, 1f)
+
+    companion object {
+        fun computeLevel(xp: Int): Int = (xp.coerceAtLeast(0) / 500) + 1
+    }
+}
 
 enum class FpsTeam(val key: String, val label: String, val shortLabel: String, val colorHex: Long) {
     ALPHA("ALPHA", "Blue Squad (CT)", "CT", 0xFF38BDF8),
@@ -183,6 +359,7 @@ data class FpsRoomDoc(
     val hostUid: String = "",
     val teamSize: Int = 2,
     val status: String = "WAITING",
+    val botDifficulty: String = BotDifficulty.NORMAL.key,
     val alphaScore: Int = 0,
     val bravoScore: Int = 0,
     val targetKills: Int = 14,
@@ -191,15 +368,16 @@ data class FpsRoomDoc(
     val nameMap: Map<String, String> = emptyMap(),
     val avatarMap: Map<String, String> = emptyMap(),
     val players: Map<String, String> = emptyMap(),
+    val pickupMask: String = "",
+    val grenadeEvent: String = "",
     val lastKillEvent: String = "",
     val winnerTeam: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
     fun matchSize(): FpsMatchSize = FpsMatchSize.fromTeamSize(teamSize)
-
+    fun resolvedDifficulty(): BotDifficulty = BotDifficulty.fromKey(botDifficulty)
     fun playerTeam(uid: String): FpsTeam = FpsTeam.fromKey(teamMap[uid])
-
     fun alphaMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.ALPHA }
     fun bravoMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.BRAVO }
 }
@@ -220,8 +398,8 @@ data class ProjectedEnemyTag(
     val name: String,
     val team: FpsTeam,
     val hp: Int,
-    val screenX: Float, // normalized 0..1
-    val screenY: Float, // normalized 0..1
+    val screenX: Float,
+    val screenY: Float,
     val distance: Float,
     val isEnemy: Boolean
 )
@@ -233,6 +411,7 @@ data class FpsHudState(
     val respawnSec: Int = 0,
     val weapon: FpsWeapon = FpsWeapon.RIFLE,
     val ammoInMag: Int = 30,
+    val grenadesLeft: Int = FPS_GRENADE_MAX,
     val isReloading: Boolean = false,
     val reloadProgress: Float = 0f,
     val isScoped: Boolean = false,
@@ -243,16 +422,28 @@ data class FpsHudState(
     val timeLeftSec: Int = 180,
     val myKills: Int = 0,
     val myDeaths: Int = 0,
+    val myHeadshots: Int = 0,
+    val myShotsHit: Int = 0,
+    val myStreak: Int = 0,
+    val myBestStreak: Int = 0,
+    val uavRemainingSec: Float = 0f,
+    val uavBannerAlpha: Float = 0f,
     val hitMarkerAlpha: Float = 0f,
     val hitMarkerHeadshot: Boolean = false,
     val damageFlashAlpha: Float = 0f,
+    val damageIndicator: FpsDamageIndicator = FpsDamageIndicator(),
+    val deathRecap: FpsDeathRecap? = null,
+    val pickupBannerText: String = "",
+    val pickupBannerAlpha: Float = 0f,
     val muzzleFlashActive: Boolean = false,
+    val fpsEstimate: Int = 60,
     val killFeed: List<FpsKillFeedItem> = emptyList(),
     val projectedTags: List<ProjectedEnemyTag> = emptyList(),
     val localX: Float = 0f,
     val localZ: Float = 0f,
     val localYawDeg: Float = 0f,
     val minimapPlayers: List<FpsPlayerState> = emptyList(),
+    val minimapPickups: List<FpsPickupState> = emptyList(),
     val matchFinished: Boolean = false,
     val winnerTeam: FpsTeam? = null,
     val scoreboard: List<FpsPlayerState> = emptyList()

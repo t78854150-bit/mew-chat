@@ -762,5 +762,41 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(roomId) &&
         existing().hostUid == request.auth.uid;
     }
+
+    function isValidFpsStats(data, userId) {
+      return data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30 &&
+        data.avatarBase64 is string && data.avatarBase64.size() <= 240000 &&
+        data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
+        data.level is int && data.level >= 1 && data.level <= 20001 &&
+        data.kills is int && data.kills >= 0 && data.kills <= 1000000 &&
+        data.deaths is int && data.deaths >= 0 && data.deaths <= 1000000 &&
+        data.headshots is int && data.headshots >= 0 && data.headshots <= data.kills &&
+        data.shotsHit is int && data.shotsHit >= 0 && data.shotsHit <= 5000000 &&
+        data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 1000000 &&
+        data.matchesWon is int && data.matchesWon >= 0 && data.matchesWon <= data.matchesPlayed &&
+        data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 1000 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /fpsStats/{userId} {
+      // Signed-in users can read stats for the global leaderboard; only the owner can write their own stats.
+      allow get, list: if isSignedIn();
+
+      allow create, update: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'avatarBase64', 'xp', 'level',
+          'kills', 'deaths', 'headshots', 'shotsHit',
+          'matchesPlayed', 'matchesWon', 'bestStreak', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'avatarBase64', 'xp', 'level',
+          'kills', 'deaths', 'headshots', 'shotsHit',
+          'matchesPlayed', 'matchesWon', 'bestStreak', 'updatedAt'
+        ]) &&
+        isValidFpsStats(incoming(), userId);
+
+      allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
+    }
   }
 }

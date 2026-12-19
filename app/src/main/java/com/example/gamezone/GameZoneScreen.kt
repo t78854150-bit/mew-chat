@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Grid3x3
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.gamezone.fps.BotDifficulty
 import com.example.gamezone.fps.FpsBackgroundSession
 import com.example.gamezone.fps.FpsMatchSize
 import com.example.gamezone.fps.FpsRepository
@@ -81,8 +83,9 @@ fun GameZoneScreen(
     onToggleSound: () -> Unit,
     onStartLocalLudo: () -> Unit,
     onOpenOnlineLudo: (gameId: String, playerCount: Int) -> Unit,
-    onStartLocalFps: (teamSize: Int, team: FpsTeam) -> Unit,
+    onStartLocalFps: (teamSize: Int, team: FpsTeam, difficulty: BotDifficulty) -> Unit,
     onOpenFpsLobby: (roomId: String, teamSize: Int) -> Unit,
+    onOpenFpsLeaderboard: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -109,6 +112,7 @@ fun GameZoneScreen(
     var showFpsJoinDialog by remember { mutableStateOf(false) }
     var selectedFpsSize by remember { mutableStateOf(FpsMatchSize.V2) }
     var selectedFpsTeam by remember { mutableStateOf(FpsTeam.ALPHA) }
+    var selectedBotDifficulty by remember { mutableStateOf(BotDifficulty.NORMAL) }
     var fpsJoinCode by remember { mutableStateOf("") }
     var fpsBusy by remember { mutableStateOf(false) }
     var fpsError by remember { mutableStateOf<String?>(null) }
@@ -472,6 +476,21 @@ fun GameZoneScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Join Squad Room Code", fontWeight = FontWeight.Bold)
                             }
+
+                            OutlinedButton(
+                                onClick = onOpenFpsLeaderboard,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFDE047)),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFDE047).copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("game_zone_fps_leaderboard")
+                            ) {
+                                Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("XP, Stats & Global Leaderboard", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -740,13 +759,33 @@ fun GameZoneScreen(
                             }
                         }
                     }
+                    Text("Bot Difficulty:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BotDifficulty.entries.forEach { diff ->
+                            val sel = selectedBotDifficulty == diff
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFF10B981) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedBotDifficulty = diff }
+                                    .testTag("fps_local_diff_${diff.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(diff.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showFpsLocalDialog = false
-                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam)
+                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam, selectedBotDifficulty)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
                     modifier = Modifier.height(48.dp).testTag("fps_local_start_confirm")
@@ -792,6 +831,26 @@ fun GameZoneScreen(
                             }
                         }
                     }
+                    Text("Bot AI Fill Difficulty:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BotDifficulty.entries.forEach { diff ->
+                            val sel = selectedBotDifficulty == diff
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFF10B981) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedBotDifficulty = diff }
+                                    .testTag("fps_create_diff_${diff.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(diff.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
                     Text(
                         text = "Tip: Tap × inside the lobby to keep the room running in the background while chatting. Auto-closes in 15 min if nobody joins.",
                         color = Color(0xFFFDE68A),
@@ -809,7 +868,7 @@ fun GameZoneScreen(
                         fpsBusy = true
                         fpsError = null
                         scope.launch {
-                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize)
+                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize, selectedBotDifficulty)
                                 .onSuccess { created ->
                                     FpsBackgroundSession.startWatching(
                                         appContext = context.applicationContext,

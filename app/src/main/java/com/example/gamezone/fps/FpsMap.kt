@@ -91,6 +91,18 @@ object FpsMap {
     val boxes: List<FpsBox> by lazy { buildBoxes() }
     val ramps: List<FpsRamp> by lazy { buildRamps() }
 
+    // Fixed tactical health & ammo pickup spots across lanes and bomb sites
+    val pickupSpots: List<FpsPickupSpot> = listOf(
+        FpsPickupSpot(id = 0, type = FpsPickupType.HEALTH, x = -22f, y = 0.55f, z = 25f),   // Alpha flank
+        FpsPickupSpot(id = 1, type = FpsPickupType.AMMO, x = -31.5f, y = 0.55f, z = 0f),   // West arch
+        FpsPickupSpot(id = 2, type = FpsPickupType.HEALTH, x = -14f, y = 0.55f, z = -22f), // Site A
+        FpsPickupSpot(id = 3, type = FpsPickupType.AMMO, x = 0f, y = 2.35f, z = 4.2f),     // Mid platform South
+        FpsPickupSpot(id = 4, type = FpsPickupType.HEALTH, x = 14f, y = 0.55f, z = 22f),   // Site B
+        FpsPickupSpot(id = 5, type = FpsPickupType.AMMO, x = 31.5f, y = 0.55f, z = 0f),    // East arch
+        FpsPickupSpot(id = 6, type = FpsPickupType.HEALTH, x = 22f, y = 0.55f, z = -25f),  // Bravo flank
+        FpsPickupSpot(id = 7, type = FpsPickupType.AMMO, x = 0f, y = 2.35f, z = -4.2f)     // Mid platform North
+    )
+
     val alphaSpawns = listOf(
         FpsSpawnPoint(-38f, 0f, 36f, 45f),
         FpsSpawnPoint(-34f, 0f, 39f, 40f),
@@ -110,15 +122,32 @@ object FpsMap {
         -22f to 18f,   // Alpha mid push
         -28f to -14f,  // Site A flank
         -12f to -28f,  // Site A back
-        0f to 0f,      // Mid courtyard
+        0f to 12f,     // Mid South
+        0f to -12f,    // Mid North
         12f to 28f,    // Site B lower
         28f to 14f,    // Site B upper
         22f to -18f,   // Bravo mid push
-        -6f to 12f,    // Mid South cover
-        6f to -12f,    // Mid North cover
+        -16f to 12f,   // West-Mid cover
+        16f to -12f,   // East-Mid cover
         -24f to 2f,    // West lane
         24f to -2f     // East lane
     )
+
+    // Selects a cover waypoint near the retreating bot that puts distance from the threat
+    fun nearestCoverWaypointAwayFrom(botX: Float, botZ: Float, threatX: Float, threatZ: Float): Pair<Float, Float> {
+        var best = botWaypoints[0]
+        var bestScore = Float.NEGATIVE_INFINITY
+        for (wp in botWaypoints) {
+            val dBot = sqrt((wp.first - botX) * (wp.first - botX) + (wp.second - botZ) * (wp.second - botZ))
+            val dThreat = sqrt((wp.first - threatX) * (wp.first - threatX) + (wp.second - threatZ) * (wp.second - threatZ))
+            val score = dThreat * 1.1f - dBot * 0.65f
+            if (score > bestScore) {
+                bestScore = score
+                best = wp
+            }
+        }
+        return best
+    }
 
     fun spawnFor(team: FpsTeam, slotIdx: Int): FpsSpawnPoint {
         val list = if (team == FpsTeam.ALPHA) alphaSpawns else bravoSpawns
@@ -150,7 +179,6 @@ object FpsMap {
     private fun buildBoxes(): List<FpsBox> {
         val list = ArrayList<FpsBox>(64)
 
-        // Outer compound sandstone perimeter walls (tall & clean skyline)
         val wallH = 6.5f
         val thick = 2.0f
         list += box(0f, -HALF_SIZE, HALF_SIZE * 2f + thick, thick, wallH, FpsMaterial.SANDSTONE, uvScale = 0.14f, shadow = false)
@@ -158,78 +186,65 @@ object FpsMap {
         list += box(-HALF_SIZE, 0f, thick, HALF_SIZE * 2f + thick, wallH, FpsMaterial.SANDSTONE, uvScale = 0.14f, shadow = false)
         list += box(HALF_SIZE, 0f, thick, HALF_SIZE * 2f + thick, wallH, FpsMaterial.SANDSTONE, uvScale = 0.14f, shadow = false)
 
-        // Corner watchtower bastions (gives rich silhouette from anywhere)
-        val towerPositions = listOf(
-            -44f to -44f,
-            44f to -44f,
-            -44f to 44f,
-            44f to 44f
-        )
+        val towerPositions = listOf(-44f to -44f, 44f to -44f, -44f to 44f, 44f to 44f)
         for ((tx, tz) in towerPositions) {
             list += box(tx, tz, 6.5f, 6.5f, 9.5f, FpsMaterial.BRICK_WALL, uvScale = 0.18f)
             list += box(tx, tz, 7.3f, 7.3f, 0.8f, FpsMaterial.CONCRETE, baseY = 9.5f, uvScale = 0.25f)
         }
 
-        // ALPHA (Blue / CT) base cover bunkers (South-West)
+        // ALPHA base cover bunkers
         list += box(-29f, 29f, 9f, 1.8f, 3.2f, FpsMaterial.CONCRETE, uvScale = 0.28f)
         list += box(-24f, 36f, 2.8f, 5.2f, 2.6f, FpsMaterial.CONTAINER_BLUE, uvScale = 0.24f)
         list += box(-37f, 22f, 5.4f, 2.6f, 2.6f, FpsMaterial.WOOD_CRATE, uvScale = 0.38f)
         list += box(-32f, 27f, 1.6f, 1.6f, 1.5f, FpsMaterial.WOOD_CRATE, uvScale = 0.55f)
 
-        // BRAVO (Amber / T) base cover bunkers (North-East)
+        // BRAVO base cover bunkers
         list += box(29f, -29f, 9f, 1.8f, 3.2f, FpsMaterial.CONCRETE, uvScale = 0.28f)
         list += box(24f, -36f, 2.8f, 5.2f, 2.6f, FpsMaterial.CONTAINER_RED, uvScale = 0.24f)
         list += box(37f, -22f, 5.4f, 2.6f, 2.6f, FpsMaterial.WOOD_CRATE, uvScale = 0.38f)
         list += box(32f, -27f, 1.6f, 1.6f, 1.5f, FpsMaterial.WOOD_CRATE, uvScale = 0.55f)
 
-        // === MID COURTYARD (Signature wide Standoff 2 arena hub) ===
-        // Raised central concrete platform (accessed via North & South ramps)
+        // MID COURTYARD
         list += box(0f, 0f, 12f, 12f, 1.8f, FpsMaterial.METAL_DECK, uvScale = 0.22f)
-        // Central monument pillar / tactical sniper cover
         list += box(0f, 0f, 3.2f, 3.2f, 4.4f, FpsMaterial.SANDSTONE, baseY = 1.8f, uvScale = 0.26f)
-        // Flanking mid waist-high cover crates
         list += box(-11f, 6f, 3.0f, 3.0f, 1.45f, FpsMaterial.WOOD_CRATE, uvScale = 0.45f)
         list += box(11f, -6f, 3.0f, 3.0f, 1.45f, FpsMaterial.WOOD_CRATE, uvScale = 0.45f)
         list += box(-13f, -10f, 1.8f, 8.5f, 3.8f, FpsMaterial.SANDSTONE, uvScale = 0.24f)
         list += box(13f, 10f, 1.8f, 8.5f, 3.8f, FpsMaterial.SANDSTONE, uvScale = 0.24f)
 
-        // === SITE A (North-West Warehouse & Shipping Container Yard) ===
+        // SITE A
         list += box(-27f, -24f, 3.4f, 9.5f, 3.2f, FpsMaterial.CONTAINER_BLUE, uvScale = 0.20f)
         list += box(-18f, -31f, 9.5f, 3.4f, 3.2f, FpsMaterial.CONTAINER_RED, uvScale = 0.20f)
         list += box(-36f, -15f, 7.0f, 2.0f, 4.2f, FpsMaterial.CONCRETE, uvScale = 0.22f)
         list += box(-20f, -19f, 2.4f, 2.4f, 2.2f, FpsMaterial.WOOD_CRATE, uvScale = 0.45f)
         list += box(-20f, -19f, 1.8f, 1.8f, 1.6f, FpsMaterial.WOOD_CRATE, baseY = 2.2f, uvScale = 0.50f)
-        list += box(-34f, -30f, 6.0f, 5.0f, 2.2f, FpsMaterial.METAL_DECK, uvScale = 0.24f) // Elevated sniper nest A
+        list += box(-34f, -30f, 6.0f, 5.0f, 2.2f, FpsMaterial.METAL_DECK, uvScale = 0.24f)
         list += box(-34f, -30f, 2.0f, 2.0f, 1.3f, FpsMaterial.BARREL, baseY = 2.2f, uvScale = 0.6f)
         list += box(-10f, -35f, 2.2f, 2.2f, 1.8f, FpsMaterial.BARREL, uvScale = 0.6f)
 
-        // === SITE B (South-East Sandstone Arches & Bunkers) ===
+        // SITE B
         list += box(26f, 24f, 3.4f, 9.5f, 3.2f, FpsMaterial.CONTAINER_RED, uvScale = 0.20f)
         list += box(17f, 31f, 9.5f, 3.4f, 3.2f, FpsMaterial.CONTAINER_BLUE, uvScale = 0.20f)
         list += box(36f, 15f, 7.0f, 2.0f, 4.2f, FpsMaterial.CONCRETE, uvScale = 0.22f)
         list += box(20f, 19f, 2.4f, 2.4f, 2.2f, FpsMaterial.WOOD_CRATE, uvScale = 0.45f)
         list += box(20f, 19f, 1.8f, 1.8f, 1.6f, FpsMaterial.WOOD_CRATE, baseY = 2.2f, uvScale = 0.50f)
-        list += box(34f, 30f, 6.0f, 5.0f, 2.2f, FpsMaterial.METAL_DECK, uvScale = 0.24f) // Elevated sniper nest B
+        list += box(34f, 30f, 6.0f, 5.0f, 2.2f, FpsMaterial.METAL_DECK, uvScale = 0.24f)
         list += box(34f, 30f, 2.0f, 2.0f, 1.3f, FpsMaterial.BARREL, baseY = 2.2f, uvScale = 0.6f)
 
-        // === LONG EAST & WEST LANES (Sniping corridors with tactical arches) ===
-        // West sandstone arch
+        // Arches
         list += box(-36f, 0f, 3.2f, 2.2f, 5.6f, FpsMaterial.BRICK_WALL, uvScale = 0.24f)
         list += box(-27f, 0f, 3.2f, 2.2f, 5.6f, FpsMaterial.BRICK_WALL, uvScale = 0.24f)
         list += box(-31.5f, 0f, 12.2f, 2.6f, 1.7f, FpsMaterial.SANDSTONE, baseY = 5.6f, uvScale = 0.20f)
 
-        // East sandstone arch
         list += box(36f, 0f, 3.2f, 2.2f, 5.6f, FpsMaterial.BRICK_WALL, uvScale = 0.24f)
         list += box(27f, 0f, 3.2f, 2.2f, 5.6f, FpsMaterial.BRICK_WALL, uvScale = 0.24f)
         list += box(31.5f, 0f, 12.2f, 2.6f, 1.7f, FpsMaterial.SANDSTONE, baseY = 5.6f, uvScale = 0.20f)
 
-        // Tactical mid-lane hazard barrels & low crates
         list += box(-6f, 21f, 1.6f, 1.6f, 1.4f, FpsMaterial.BARREL, uvScale = 0.65f)
         list += box(-4.1f, 21.8f, 1.5f, 1.5f, 1.4f, FpsMaterial.WOOD_CRATE, uvScale = 0.55f)
         list += box(6f, -21f, 1.6f, 1.6f, 1.4f, FpsMaterial.BARREL, uvScale = 0.65f)
         list += box(4.1f, -21.8f, 1.5f, 1.5f, 1.4f, FpsMaterial.WOOD_CRATE, uvScale = 0.55f)
 
-        // North & South landmark facade arches
         list += box(0f, -34f, 16f, 2.0f, 6.0f, FpsMaterial.BRICK_WALL, uvScale = 0.16f)
         list += box(0f, 34f, 16f, 2.0f, 6.0f, FpsMaterial.BRICK_WALL, uvScale = 0.16f)
 
@@ -237,44 +252,33 @@ object FpsMap {
     }
 
     private fun buildRamps(): List<FpsRamp> = listOf(
-        // Mid platform North ramp
         FpsRamp(minX = -2.8f, maxX = 2.8f, minZ = -11.5f, maxZ = -6.0f, yLow = 0f, yHigh = 1.8f, slopeDir = "+Z"),
-        // Mid platform South ramp
         FpsRamp(minX = -2.8f, maxX = 2.8f, minZ = 6.0f, maxZ = 11.5f, yLow = 0f, yHigh = 1.8f, slopeDir = "-Z"),
-        // Site A Sniper Nest ramp
         FpsRamp(minX = -31.0f, maxX = -25.2f, minZ = -32.2f, maxZ = -27.8f, yLow = 0f, yHigh = 2.2f, slopeDir = "-X"),
-        // Site B Sniper Nest ramp
         FpsRamp(minX = 25.2f, maxX = 31.0f, minZ = 27.8f, maxZ = 32.2f, yLow = 0f, yHigh = 2.2f, slopeDir = "+X")
     )
 
-    /** Returns ground/platform/ramp elevation directly under `(x, z)` compatible with `currentY`. */
     fun floorHeightAt(x: Float, z: Float, currentY: Float): Float {
         var best = 0f
         for (ramp in ramps) {
             val ry = ramp.heightAt(x, z) ?: continue
-            if (ry <= currentY + STEP_UP_HEIGHT + 0.35f && ry > best) {
-                best = ry
-            }
+            if (ry <= currentY + STEP_UP_HEIGHT + 0.35f && ry > best) best = ry
         }
         for (b in boxes) {
             if (x >= b.minX - PLAYER_RADIUS * 0.4f && x <= b.maxX + PLAYER_RADIUS * 0.4f &&
                 z >= b.minZ - PLAYER_RADIUS * 0.4f && z <= b.maxZ + PLAYER_RADIUS * 0.4f
             ) {
-                if (b.maxY <= currentY + STEP_UP_HEIGHT + 0.12f && b.maxY > best) {
-                    best = b.maxY
-                }
+                if (b.maxY <= currentY + STEP_UP_HEIGHT + 0.12f && b.maxY > best) best = b.maxY
             }
         }
         return best
     }
 
-    /** Resolves XZ movement against outer map bounds and solid 3D cover boxes. */
     fun resolveMovement(curX: Float, curY: Float, curZ: Float, nextX: Float, nextZ: Float): Pair<Float, Float> {
         val limit = HALF_SIZE - 1.35f - PLAYER_RADIUS
         var rx = nextX.coerceIn(-limit, limit)
         var rz = nextZ.coerceIn(-limit, limit)
 
-        // Separate axis sliding for silky smooth wall hugging
         for (b in boxes) {
             if (curY + PLAYER_HEIGHT <= b.minY + 0.05f || curY >= b.maxY - STEP_UP_HEIGHT) continue
             val expandMinX = b.minX - PLAYER_RADIUS
@@ -299,7 +303,6 @@ object FpsMap {
         return rx to rz
     }
 
-    /** Exact slab ray-AABB intersection distance (or null if missed). */
     fun rayBoxDist(
         ox: Float, oy: Float, oz: Float,
         dx: Float, dy: Float, dz: Float,
@@ -348,7 +351,6 @@ object FpsMap {
         return if (tmin >= 0f && tmin <= maxDist) tmin else null
     }
 
-    /** Casts a bullet ray against both 3D world geometry and enemy hitboxes (body + head!). */
     fun castShot(
         ox: Float, oy: Float, oz: Float,
         dx: Float, dy: Float, dz: Float,
@@ -362,7 +364,6 @@ object FpsMap {
         var isHeadshot = false
         var hitWorld = false
 
-        // Ground intersection
         if (dy < -1e-5f) {
             val tg = -oy / dy
             if (tg > 0f && tg < bestDist) {
@@ -371,7 +372,6 @@ object FpsMap {
             }
         }
 
-        // World cover boxes
         for (b in boxes) {
             val d = rayBoxDist(ox, oy, oz, dx, dy, dz, b, bestDist) ?: continue
             if (d < bestDist) {
@@ -380,7 +380,6 @@ object FpsMap {
             }
         }
 
-        // Enemy soldier capsules approximated by head box + body box
         for (p in players) {
             if (!p.alive || p.uid == shooterUid || p.team == shooterTeam) continue
             val halfW = 0.42f
@@ -422,7 +421,6 @@ object FpsMap {
         )
     }
 
-    /** True if straight line between two eye points is unobstructed by walls. */
     fun hasLineOfSight(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float): Boolean {
         val vx = bx - ax
         val vy = by - ay
