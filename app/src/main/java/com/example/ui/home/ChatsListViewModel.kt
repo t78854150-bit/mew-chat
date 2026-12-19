@@ -19,7 +19,6 @@ import com.example.data.UiState
 import com.example.data.UserAccount
 import com.example.data.normalizePhoneToE164
 import com.example.gamezone.LudoInviteCodec
-import com.example.gamezone.fps.FpsInviteCodec
 import com.example.media.ChatSoundPlayer
 import com.example.media.MediaUtils
 import com.example.notifications.MewListenerService
@@ -177,7 +176,6 @@ class ChatsListViewModel(
         }
         val decryptedSummary = when {
             LudoInviteCodec.parse(rawSummary) != null -> "Ludo Royal Game Invite"
-            FpsInviteCodec.parse(rawSummary) != null -> "Strike Zone 3D FPS Invite"
             else -> rawSummary
         }
 
@@ -487,40 +485,6 @@ class ChatsListViewModel(
                 showToast("Ludo invite sent!")
             }.onFailure {
                 showToast(it.localizedMessage ?: "Couldn't send Ludo invite")
-            }
-        }
-    }
-
-    fun sendFpsInviteToRoom(
-        roomId: String,
-        memberUids: List<String>,
-        fpsRoomId: String,
-        teamSize: Int
-    ) {
-        viewModelScope.launch {
-            val chatList = (chatItemsState.value as? UiState.Success)?.data.orEmpty()
-            val item = chatList.firstOrNull { it.room.id == roomId } ?: run {
-                showToast("Chat room not ready")
-                return@launch
-            }
-            val roomKey = chatRepo.resolveRoomKey(item.room, item.members, currentUserId)
-            if (roomKey == null) {
-                showToast("Waiting for security key…")
-                return@launch
-            }
-            val hostName = userAccountFlow.value?.displayName?.ifBlank { null } ?: "Friend"
-            val payload = FpsInviteCodec.encode(fpsRoomId, hostName, teamSize)
-            chatRepo.sendEncryptedMessage(
-                roomId = roomId,
-                memberUids = memberUids.ifEmpty { item.room.memberUids },
-                roomKey = roomKey,
-                type = MessageType.TEXT,
-                plainText = payload,
-                senderName = hostName
-            ).onSuccess {
-                showToast("Strike Zone 3D invite sent!")
-            }.onFailure {
-                showToast(it.localizedMessage ?: "Couldn't send FPS invite")
             }
         }
     }

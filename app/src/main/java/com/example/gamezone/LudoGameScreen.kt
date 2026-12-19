@@ -374,55 +374,7 @@ fun LudoGameScreen(
                 }
             }
 
-            // 5. Quick Pawn Picker Chips (shown when it's your turn with 2+ legal moves!)
-            AnimatedVisibility(visible = isMyTurn && state.hasRolled && legalTokens.size >= 2) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF160B35).copy(alpha = 0.88f),
-                        modifier = Modifier.border(1.dp, activeSeatLight.copy(alpha = 0.55f), CircleShape)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Move:",
-                                color = Color(0xFFFDE68A),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            legalTokens.forEach { tokIdx ->
-                                val prog = state.tokensForSeat(state.currentSeat)[tokIdx]
-                                val label = if (prog < 0) "#${tokIdx + 1} Out" else "#${tokIdx + 1}"
-                                Surface(
-                                    shape = CircleShape,
-                                    color = activeSeatColor,
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable { viewModel.onUserTapToken(tokIdx) }
-                                        .testTag("ludo_quick_pawn_$tokIdx")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. Sleek Bottom Controls Dock: Turn Card • Glowing Dice Spotlight • Reaction/Chat Button
+            // 5. Sleek Bottom Controls Dock: Turn Card • Glowing Dice Spotlight • Reaction/Chat Button
             val canRoll = isMyTurn && !state.hasRolled && !isDiceRolling && roomStatus == "PLAYING"
             val diceScale = when {
                 isDiceRolling -> 1.14f

@@ -115,9 +115,6 @@ import com.example.data.PollData
 import com.example.data.RoomMember
 import com.example.gamezone.LudoInviteCodec
 import com.example.gamezone.LudoInvitePayload
-import com.example.gamezone.fps.FpsInviteCodec
-import com.example.gamezone.fps.FpsInvitePayload
-import com.example.gamezone.fps.VectorStrikeZoneIcon
 import com.example.gamezone.VectorMiniLudoBoardBadge
 import com.example.media.LinkPreviewData
 import com.example.media.LinkUtils
@@ -880,8 +877,7 @@ fun MessageBubbleRow(
     onTranscribeAudio: () -> Unit,
     onVotePoll: (Int, Boolean) -> Unit = { _, _ -> },
     onClosePoll: () -> Unit = {},
-    onJoinLudo: (String, Int) -> Unit = { _, _ -> },
-    onJoinFps: (String, Int) -> Unit = { _, _ -> }
+    onJoinLudo: (String, Int) -> Unit = { _, _ -> }
 ) {
     if (!message.deleted && message.resolvedType() == MessageType.SYSTEM) {
         SystemEventPill(message.text)
@@ -915,11 +911,6 @@ fun MessageBubbleRow(
     val ludoInvite = remember(message.text, message.type, message.deleted) {
         if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
             LudoInviteCodec.parse(message.text)
-        } else null
-    }
-    val fpsInvite = remember(message.text, message.type, message.deleted) {
-        if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
-            FpsInviteCodec.parse(message.text)
         } else null
     }
 
@@ -1415,15 +1406,6 @@ fun MessageBubbleRow(
                                         mutedTextColor = mutedTextColor,
                                         onJoin = { onJoinLudo(ludoInvite.gameId, ludoInvite.playerCount) }
                                     )
-                                } else if (fpsInvite != null) {
-                                    FpsInviteMessageCard(
-                                        invite = fpsInvite,
-                                        isMine = isMine,
-                                        messageId = message.id,
-                                        primaryTextColor = primaryTextColor,
-                                        mutedTextColor = mutedTextColor,
-                                        onJoin = { onJoinFps(fpsInvite.roomId, fpsInvite.teamSize) }
-                                    )
                                 } else {
                                     if (linkPreview != null) {
                                         ChatLinkPreviewCard(
@@ -1637,68 +1619,6 @@ private fun LudoInviteMessageCard(
                 .testTag("join_ludo_invite_$messageId")
         ) {
             Text("Join Ludo Match", fontWeight = FontWeight.ExtraBold)
-        }
-    }
-}
-
-@Composable
-private fun FpsInviteMessageCard(
-    invite: FpsInvitePayload,
-    isMine: Boolean,
-    messageId: String,
-    primaryTextColor: Color,
-    mutedTextColor: Color,
-    onJoin: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black.copy(alpha = if (isMine) 0.28f else 0.10f))
-            .border(
-                1.dp,
-                if (isMine) Color(0xFFF59E0B).copy(alpha = 0.7f) else Color(0xFF38BDF8).copy(alpha = 0.55f),
-                RoundedCornerShape(14.dp)
-            )
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            VectorStrikeZoneIcon(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(9.dp))
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Strike Zone 3D • ${invite.teamSize}v${invite.teamSize}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = primaryTextColor
-                )
-                Text(
-                    text = "${invite.hostName} invited you • Code: ${invite.roomId}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = mutedTextColor
-                )
-            }
-        }
-        Button(
-            onClick = onJoin,
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isMine) Color(0xFFF59E0B) else Color(0xFF0EA5E9),
-                contentColor = if (isMine) Color(0xFF0F172A) else Color.White
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("join_fps_invite_$messageId")
-        ) {
-            Text("Join 3D Squad Match", fontWeight = FontWeight.ExtraBold)
         }
     }
 }
