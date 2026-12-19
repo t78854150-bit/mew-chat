@@ -105,10 +105,13 @@ import com.example.gamezone.LudoViewModel
 import com.example.gamezone.fps.BotDifficulty
 import com.example.gamezone.fps.FpsBackgroundFloatingBanner
 import com.example.gamezone.fps.FpsBackgroundSession
+import com.example.gamezone.fps.FpsGameMode
 import com.example.gamezone.fps.FpsGameScreen
 import com.example.gamezone.fps.FpsLeaderboardScreen
+import com.example.gamezone.fps.FpsLoadoutScreen
 import com.example.gamezone.fps.FpsLobbyScreen
 import com.example.gamezone.fps.FpsMatchSize
+import com.example.gamezone.fps.FpsMissionsScreen
 import com.example.gamezone.fps.FpsTeam
 import com.example.update.UpdateDownloadStatus
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -136,8 +139,10 @@ const val ROUTE_SETTINGS = "settings"
 const val ROUTE_GAME_ZONE = "game_zone"
 const val ROUTE_LUDO_GAME = "ludo_game?mode={mode}&gameId={gameId}&count={count}"
 const val ROUTE_FPS_LOBBY = "fps_lobby?roomId={roomId}&size={size}"
-const val ROUTE_FPS_GAME = "fps_game?roomId={roomId}&size={size}&team={team}&online={online}&diff={diff}"
+const val ROUTE_FPS_GAME = "fps_game?roomId={roomId}&size={size}&team={team}&online={online}&diff={diff}&mode={mode}"
 const val ROUTE_FPS_LEADERBOARD = "fps_leaderboard"
+const val ROUTE_FPS_LOADOUT = "fps_loadout"
+const val ROUTE_FPS_MISSIONS = "fps_missions"
 
 @Composable
 fun MewChatApp(
@@ -882,8 +887,8 @@ fun MewChatApp(
                                                 launchSingleTop = true
                                             }
                                         },
-                                        onStartLocalFps = { teamSize, team, diff ->
-                                            navController.navigate("fps_game?roomId=local&size=$teamSize&team=${team.key}&online=false&diff=${diff.key}") {
+                                        onStartLocalFps = { teamSize, team, diff, mode ->
+                                            navController.navigate("fps_game?roomId=local&size=$teamSize&team=${team.key}&online=false&diff=${diff.key}&mode=${mode.key}") {
                                                 launchSingleTop = true
                                             }
                                         },
@@ -894,6 +899,16 @@ fun MewChatApp(
                                         },
                                         onOpenFpsLeaderboard = {
                                             navController.navigate(ROUTE_FPS_LEADERBOARD) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenFpsLoadout = {
+                                            navController.navigate(ROUTE_FPS_LOADOUT) {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenFpsMissions = {
+                                            navController.navigate(ROUTE_FPS_MISSIONS) {
                                                 launchSingleTop = true
                                             }
                                         },
@@ -963,9 +978,9 @@ fun MewChatApp(
                                         onInviteToChat = { chatRoomId, memberUids, fId, tSize ->
                                             chatsListVm.sendFpsInviteToRoom(chatRoomId, memberUids, fId, tSize)
                                         },
-                                        onMatchStarted = { fId, tSize, diffKey ->
+                                        onMatchStarted = { fId, tSize, diffKey, modeKey ->
                                             navController.navigate(
-                                                "fps_game?roomId=${Uri.encode(fId)}&size=$tSize&team=ALPHA&online=true&diff=$diffKey"
+                                                "fps_game?roomId=${Uri.encode(fId)}&size=$tSize&team=ALPHA&online=true&diff=$diffKey&mode=$modeKey"
                                             ) {
                                                 popUpTo("fps_lobby?roomId={roomId}&size={size}") { inclusive = true }
                                                 launchSingleTop = true
@@ -985,7 +1000,8 @@ fun MewChatApp(
                                         navArgument("size") { type = NavType.IntType; defaultValue = 2 },
                                         navArgument("team") { type = NavType.StringType; defaultValue = "ALPHA" },
                                         navArgument("online") { type = NavType.BoolType; defaultValue = false },
-                                        navArgument("diff") { type = NavType.StringType; defaultValue = BotDifficulty.NORMAL.key }
+                                        navArgument("diff") { type = NavType.StringType; defaultValue = BotDifficulty.NORMAL.key },
+                                        navArgument("mode") { type = NavType.StringType; defaultValue = FpsGameMode.TDM.key }
                                     )
                                 ) { backStackEntry ->
                                     val fpsRoomId = backStackEntry.arguments?.getString("roomId").orEmpty().ifBlank { "local" }
@@ -993,6 +1009,7 @@ fun MewChatApp(
                                     val team = FpsTeam.fromKey(backStackEntry.arguments?.getString("team"))
                                     val online = backStackEntry.arguments?.getBoolean("online") ?: false
                                     val diff = BotDifficulty.fromKey(backStackEntry.arguments?.getString("diff"))
+                                    val mode = FpsGameMode.fromKey(backStackEntry.arguments?.getString("mode"))
                                     val localPrefs by chatsListVm.localSettings.collectAsStateWithLifecycle()
                                     val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
                                     FpsGameScreen(
@@ -1003,6 +1020,7 @@ fun MewChatApp(
                                         localAvatarBase64 = account?.avatarBase64.orEmpty(),
                                         localTeam = team,
                                         initialBotDifficulty = diff,
+                                        initialGameMode = mode,
                                         isOnline = online,
                                         soundEnabled = localPrefs.gameSoundEnabled,
                                         onToggleSound = { chatsListVm.setGameSoundEnabled(!localPrefs.gameSoundEnabled) },
@@ -1016,6 +1034,20 @@ fun MewChatApp(
                                 composable(ROUTE_FPS_LEADERBOARD) {
                                     val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
                                     FpsLeaderboardScreen(
+                                        currentUid = user.uid,
+                                        currentName = account?.displayName?.ifBlank { null } ?: "Player",
+                                        currentAvatarBase64 = account?.avatarBase64.orEmpty(),
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                }
+
+                                composable(ROUTE_FPS_LOADOUT) {
+                                    FpsLoadoutScreen(onBack = { navController.popBackStack() })
+                                }
+
+                                composable(ROUTE_FPS_MISSIONS) {
+                                    val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
+                                    FpsMissionsScreen(
                                         currentUid = user.uid,
                                         currentName = account?.displayName?.ifBlank { null } ?: "Player",
                                         currentAvatarBase64 = account?.avatarBase64.orEmpty(),

@@ -718,3 +718,43 @@ test("Strike Zone 3D /fpsStats allows owner-only writes, blocks tampering, and a
   await assertFails(aliceDb.collection("fpsStats").doc(ALICE).update({ headshots: 99, updatedAt: ts() }));
   await assertFails(aliceDb.collection("fpsStats").doc(ALICE).update({ isAdmin: true, updatedAt: ts() }));
 });
+
+test("Strike Zone 3D /fpsMissions enforces strictly private owner-only read/write, no listing, and valid schema", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  const aliceMissions = {
+    userId: ALICE,
+    dateKey: "2026-12-19",
+    matchesPlayed: 2,
+    kills: 16,
+    headshots: 10,
+    wins: 1,
+    claimedIds: ["play_2"],
+    updatedAt: ts(),
+  };
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("fpsMissions").doc(ALICE).get());
+  await assertFails(unauthDb.collection("fpsMissions").doc(ALICE).set(aliceMissions));
+
+  // Owner Alice can create, read, and update her own valid daily missions doc
+  await assertSucceeds(aliceDb.collection("fpsMissions").doc(ALICE).set(aliceMissions));
+  await assertSucceeds(aliceDb.collection("fpsMissions").doc(ALICE).get());
+  await assertSucceeds(aliceDb.collection("fpsMissions").doc(ALICE).update({
+    claimedIds: ["play_2", "kills_15"],
+    updatedAt: ts(),
+  }));
+
+  // Bob cannot read, write, or delete Alice's missions, and nobody can list /fpsMissions
+  await assertFails(bobDb.collection("fpsMissions").doc(ALICE).get());
+  await assertFails(bobDb.collection("fpsMissions").doc(ALICE).update({ wins: 3, updatedAt: ts() }));
+  await assertFails(bobDb.collection("fpsMissions").doc(ALICE).delete());
+  await assertFails(aliceDb.collection("fpsMissions").get());
+  await assertFails(bobDb.collection("fpsMissions").get());
+
+  // Malformed dateKey or injected extra field is rejected
+  await assertFails(aliceDb.collection("fpsMissions").doc(ALICE).update({ dateKey: "12-19-2026", updatedAt: ts() }));
+  await assertFails(aliceDb.collection("fpsMissions").doc(ALICE).update({ cheatXp: 9999, updatedAt: ts() }));
+});

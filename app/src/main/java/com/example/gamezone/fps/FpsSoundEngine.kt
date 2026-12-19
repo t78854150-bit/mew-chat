@@ -32,6 +32,10 @@ class FpsSoundEngine {
     private val explosionPcm by lazy { synthExplosion() }
     private val pickupPcm by lazy { synthPickupChime() }
     private val uavPcm by lazy { synthUavPing() }
+    private val smgPcm by lazy { synthSmgShot() }
+    private val pistolPcm by lazy { synthPistolShot() }
+    private val knifePcm by lazy { synthKnifeSwing() }
+    private val tierUpPcm by lazy { synthTierUp() }
 
     fun unlock() {
         executor.execute {
@@ -44,6 +48,9 @@ class FpsSoundEngine {
             FpsWeapon.RIFLE -> playAsync(riflePcm)
             FpsWeapon.SHOTGUN -> playAsync(shotgunPcm)
             FpsWeapon.SNIPER -> playAsync(sniperPcm)
+            FpsWeapon.SMG -> playAsync(smgPcm)
+            FpsWeapon.PISTOL -> playAsync(pistolPcm)
+            FpsWeapon.KNIFE -> playAsync(knifePcm)
         }
     }
 
@@ -55,6 +62,7 @@ class FpsSoundEngine {
     fun playExplosion() = playAsync(explosionPcm)
     fun playPickup() = playAsync(pickupPcm)
     fun playUavOnline() = playAsync(uavPcm)
+    fun playTierUp() = playAsync(tierUpPcm)
 
     fun release() {
         runCatching { executor.shutdownNow() }
@@ -222,6 +230,53 @@ class FpsSoundEngine {
     // High-tech UAV radar activation double-ping (~380ms)
     private fun synthUavPing(): ShortArray =
         synthChime(listOf(1046.5 to 0f, 1318.5 to 0.11f, 1567.98 to 0.22f), 0.38f, 0.28)
+
+    // Snappy high-cyclic SMG pop (~95ms)
+    private fun synthSmgShot(): ShortArray {
+        val n = (sampleRate * 0.095f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(55)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val noise = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 54.0)
+            val pop = sin(2.0 * PI * (240.0 - 140.0 * (t / 0.095)) * t) * exp(-t * 46.0)
+            out[i] = clamp((noise * 0.62 + pop * 0.50) * 0.32)
+        }
+        return out
+    }
+
+    // Crisp suppressed tactical pistol snap (~115ms)
+    private fun synthPistolShot(): ShortArray {
+        val n = (sampleRate * 0.115f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(66)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val snap = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 48.0)
+            val body = sin(2.0 * PI * (210.0 - 120.0 * (t / 0.115)) * t) * exp(-t * 38.0)
+            out[i] = clamp((snap * 0.55 + body * 0.58) * 0.33)
+        }
+        return out
+    }
+
+    // Quick metallic knife whoosh (~150ms)
+    private fun synthKnifeSwing(): ShortArray {
+        val n = (sampleRate * 0.15f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(88)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val env = sin(PI * (t / 0.15f)).coerceAtLeast(0.0)
+            val whoosh = (rng.nextDouble() * 2.0 - 1.0) * env
+            val glint = sin(2.0 * PI * (680.0 + 1100.0 * (t / 0.15f)) * t) * env * 0.25
+            out[i] = clamp((whoosh * 0.55 + glint) * 0.28)
+        }
+        return out
+    }
+
+    // Bright Gun Game weapon promotion chime (~300ms)
+    private fun synthTierUp(): ShortArray =
+        synthChime(listOf(587.33 to 0f, 880.0 to 0.08f, 1174.66 to 0.16f), 0.30f, 0.28)
 
     private fun synthChime(notes: List<Pair<Double, Float>>, totalSec: Float, vol: Double): ShortArray {
         val n = (sampleRate * totalSec).toInt()

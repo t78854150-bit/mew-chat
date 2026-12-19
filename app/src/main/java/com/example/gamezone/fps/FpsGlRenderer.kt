@@ -476,6 +476,60 @@ class FpsGlRenderer(
                 gunPart(0f, -0.10f, -0.06f, 0.050f, 0.12f, 0.09f, 0.14f, 0.15f, 0.17f)
                 if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.02f, -1.00f, 0.30f)
             }
+            FpsWeapon.SMG -> {
+                // Compact MP5-K SMG with suppressor and tactical foregrip
+                gunPart(0f, 0f, -0.02f, 0.080f, 0.095f, 0.38f, 0.15f, 0.17f, 0.21f)
+                gunPart(0f, 0.01f, -0.34f, 0.038f, 0.038f, 0.26f, 0.10f, 0.11f, 0.13f)
+                gunPart(0f, -0.11f, -0.08f, 0.042f, 0.16f, 0.068f, 0.12f, 0.13f, 0.15f)
+                gunPart(0f, -0.09f, -0.18f, 0.034f, 0.10f, 0.038f, 0.24f, 0.26f, 0.30f)
+                gunPart(0f, 0.068f, 0.0f, 0.050f, 0.036f, 0.08f, 0.12f, 0.14f, 0.17f)
+                GLES20.glUniform1f(sUseLightLoc, 0f)
+                gunPart(0f, 0.082f, 0.0f, 0.010f, 0.010f, 0.01f, 0.22f, 0.85f, 1.0f)
+                gunPart(-0.042f, 0.006f, -0.04f, 0.008f, 0.020f, 0.22f, 0.22f, 0.74f, 0.97f)
+                GLES20.glUniform1f(sUseLightLoc, 1f)
+                if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.01f, -0.50f, 0.18f)
+            }
+            FpsWeapon.PISTOL -> {
+                // Sleek USP-T tactical sidearm
+                gunPart(0f, 0.015f, -0.06f, 0.058f, 0.066f, 0.28f, 0.22f, 0.25f, 0.30f)
+                gunPart(0f, -0.032f, -0.04f, 0.050f, 0.040f, 0.24f, 0.12f, 0.13f, 0.15f)
+                gunPart(0f, -0.095f, 0.04f, 0.046f, 0.12f, 0.068f, 0.11f, 0.12f, 0.14f)
+                gunPart(0f, 0.02f, -0.24f, 0.026f, 0.026f, 0.12f, 0.14f, 0.16f, 0.18f)
+                GLES20.glUniform1f(sUseLightLoc, 0f)
+                gunPart(0f, 0.052f, -0.17f, 0.010f, 0.012f, 0.010f, 0.29f, 0.95f, 0.45f)
+                GLES20.glUniform1f(sUseLightLoc, 1f)
+                if (snap.muzzleFlashActive) drawMuzzleFlash(0f, 0.02f, -0.34f, 0.16f)
+            }
+            FpsWeapon.KNIFE -> {
+                // Tactical combat knife with animated forward slash swing
+                val slashShift = snap.recoilKick * 0.20f
+                val slashAngle = snap.recoilKick * 46f
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, baseX - slashShift * 0.9f, baseY + slashShift * 0.25f, baseZ + 0.08f - slashShift * 0.8f)
+                Matrix.rotateM(modelMatrix, 0, -24f - slashAngle, 0f, 1f, 0f)
+                Matrix.rotateM(modelMatrix, 0, -18f + slashAngle * 0.6f, 1f, 0f, 0f)
+                Matrix.rotateM(modelMatrix, 0, 14f, 0f, 0f, 1f)
+                // Handle
+                Matrix.scaleM(modelMatrix, 0, 0.042f, 0.050f, 0.18f)
+                Matrix.multiplyMM(mvpMatrix, 0, vmProjMatrix, 0, modelMatrix, 0)
+                drawSolidCubeWithMvp(mvpMatrix, 0.14f, 0.16f, 0.19f, 1f)
+                // Guard
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, baseX - slashShift * 0.9f, baseY + slashShift * 0.25f, baseZ - 0.02f - slashShift * 0.8f)
+                Matrix.rotateM(modelMatrix, 0, -24f - slashAngle, 0f, 1f, 0f)
+                Matrix.rotateM(modelMatrix, 0, -18f + slashAngle * 0.6f, 1f, 0f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.092f, 0.045f, 0.022f)
+                Matrix.multiplyMM(mvpMatrix, 0, vmProjMatrix, 0, modelMatrix, 0)
+                drawSolidCubeWithMvp(mvpMatrix, 0.96f, 0.68f, 0.16f, 1f)
+                // Metallic blade
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, baseX - slashShift * 0.9f, baseY + 0.01f + slashShift * 0.25f, baseZ - 0.17f - slashShift * 0.8f)
+                Matrix.rotateM(modelMatrix, 0, -24f - slashAngle, 0f, 1f, 0f)
+                Matrix.rotateM(modelMatrix, 0, -18f + slashAngle * 0.6f, 1f, 0f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.016f, 0.062f, 0.30f)
+                Matrix.multiplyMM(mvpMatrix, 0, vmProjMatrix, 0, modelMatrix, 0)
+                drawSolidCubeWithMvp(mvpMatrix, 0.82f, 0.88f, 0.94f, 1f)
+            }
         }
     }
 

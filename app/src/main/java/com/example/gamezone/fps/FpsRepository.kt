@@ -11,12 +11,17 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.random.Random
 
 /**
- * Firestore repository backing `/fpsRooms/{roomId}` (1v1–4v4 multiplayer sync,
- * bot difficulty, pickups, grenades) and `/fpsStats/{userId}` (XP, level, stats,
- * and global leaderboard).
+ * Firestore repository backing `/fpsRooms/{roomId}` (multiplayer sync for TDM,
+ * FFA, and Gun Game, bot difficulty, pickups, grenades), `/fpsStats/{userId}`
+ * (XP, level, combat stats, global leaderboard), and `/fpsMissions/{userId}`
+ * (daily missions and XP claims).
  */
 class FpsRepository(appContext: Context) {
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
@@ -24,13 +29,22 @@ class FpsRepository(appContext: Context) {
     )
     private val col = db.collection("fpsRooms")
     private val statsCol = db.collection("fpsStats")
+    private val missionsCol = db.collection("fpsMissions")
+
+    // Returns current UTC date key (yyyy-MM-dd) so daily missions roll over consistently.
+    fun todayUtcDateKey(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
 
     suspend fun createRoom(
         hostUid: String,
         hostName: String,
         hostAvatarBase64: String,
         matchSize: FpsMatchSize,
-        botDifficulty: BotDifficulty = BotDifficulty.NORMAL
+        botDifficulty: BotDifficulty = BotDifficulty.NORMAL,
+        gameMode: FpsGameMode = FpsGameMode.TDM
     ): Result<FpsRoomDoc> = runCatching {
         val roomId = generateRoomCode()
         val spawn = FpsMap.spawnFor(FpsTeam.ALPHA, 0)
@@ -41,15 +55,21 @@ class FpsRepository(appContext: Context) {
             x = spawn.x, y = spawn.y, z = spawn.z, yawDeg = spawn.yawDeg
         )
         val initialMask = "1".repeat(FpsMap.pickupSpots.size)
+        val targetKills = when (gameMode) {
+            FpsGameMode.GUN_GAME -> FpsWeapon.gunGameLadder.size
+            FpsGameMode.FFA -> matchSize.targetKills.coerceAtLeast(10)
+            FpsGameMode.TDM -> matchSize.targetKills
+        }
         val payload = hashMapOf<String, Any>(
             "roomId" to roomId,
             "hostUid" to hostUid,
             "teamSize" to matchSize.teamSize,
             "status" to "WAITING",
+            "gameMode" to gameMode.key,
             "botDifficulty" to botDifficulty.key,
             "alphaScore" to 0,
             "bravoScore" to 0,
-            "targetKills" to matchSize.targetKills,
+            "targetKills" to targetKills,
             "memberUids" to listOf(hostUid),
             "teamMap" to mapOf(hostUid to FpsTeam.ALPHA.key),
             "nameMap" to mapOf(hostUid to hostName.ifBlank { "Host" }.take(24)),
@@ -68,8 +88,9 @@ class FpsRepository(appContext: Context) {
             hostUid = hostUid,
             teamSize = matchSize.teamSize,
             status = "WAITING",
+            gameMode = gameMode.key,
             botDifficulty = botDifficulty.key,
-            targetKills = matchSize.targetKills,
+            targetKills = targetKills,
             memberUids = listOf(hostUid),
             teamMap = mapOf(hostUid to FpsTeam.ALPHA.key),
             nameMap = mapOf(hostUid to hostName.ifBlank { "Host" }),
@@ -158,6 +179,25 @@ class FpsRepository(appContext: Context) {
         ).await()
     }
 
+    // Host switches between TDM, FFA, and Gun Game while in the lobby
+    suspend fun updateGameMode(roomId: String, mode: FpsGameMode): Result<Unit> = runCatching {
+        val cleanId = roomId.uppercase().trim()
+        val snap = col.document(cleanId).get().await()
+        val room = parseDoc(snap) ?: error("Room not found")
+        val targetKills = when (mode) {
+            FpsGameMode.GUN_GAME -> FpsWeapon.gunGameLadder.size
+            FpsGameMode.FFA -> room.matchSize().targetKills.coerceAtLeast(10)
+            FpsGameMode.TDM -> room.matchSize().targetKills
+        }
+        col.document(cleanId).update(
+            mapOf(
+                "gameMode" to mode.key,
+                "targetKills" to targetKills,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
     suspend fun startMatch(roomId: String): Result<Unit> = runCatching {
         col.document(roomId.uppercase().trim()).update(
             mapOf(
@@ -167,6 +207,7 @@ class FpsRepository(appContext: Context) {
         ).await()
     }
 
+    // Returns Result so the game loop can measure RTT ping and trigger auto-reconnect on failures.
     suspend fun pushPlayerState(
         roomId: String,
         localState: FpsPlayerState,
@@ -177,26 +218,24 @@ class FpsRepository(appContext: Context) {
         grenadeEvent: String? = null,
         lastKillEvent: String? = null,
         finishedWinner: FpsTeam? = null
-    ) {
-        runCatching {
-            val map = hashMapOf<String, Any>(
-                "players.${localState.uid}" to localState.encodePacket(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            for ((bUid, bState) in extraBots) {
-                map["players.$bUid"] = bState.encodePacket()
-            }
-            if (alphaScore != null) map["alphaScore"] = alphaScore.coerceIn(0, 100)
-            if (bravoScore != null) map["bravoScore"] = bravoScore.coerceIn(0, 100)
-            if (!pickupMask.isNullOrBlank()) map["pickupMask"] = pickupMask.take(32)
-            if (!grenadeEvent.isNullOrBlank()) map["grenadeEvent"] = grenadeEvent.take(140)
-            if (!lastKillEvent.isNullOrBlank()) map["lastKillEvent"] = lastKillEvent.take(120)
-            if (finishedWinner != null) {
-                map["status"] = "FINISHED"
-                map["winnerTeam"] = finishedWinner.key
-            }
-            col.document(roomId.uppercase().trim()).update(map).await()
+    ): Result<Unit> = runCatching {
+        val map = hashMapOf<String, Any>(
+            "players.${localState.uid}" to localState.encodePacket(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for ((bUid, bState) in extraBots) {
+            map["players.$bUid"] = bState.encodePacket()
         }
+        if (alphaScore != null) map["alphaScore"] = alphaScore.coerceIn(0, 100)
+        if (bravoScore != null) map["bravoScore"] = bravoScore.coerceIn(0, 100)
+        if (!pickupMask.isNullOrBlank()) map["pickupMask"] = pickupMask.take(32)
+        if (!grenadeEvent.isNullOrBlank()) map["grenadeEvent"] = grenadeEvent.take(140)
+        if (!lastKillEvent.isNullOrBlank()) map["lastKillEvent"] = lastKillEvent.take(120)
+        if (finishedWinner != null) {
+            map["status"] = "FINISHED"
+            map["winnerTeam"] = finishedWinner.key
+        }
+        col.document(roomId.uppercase().trim()).update(map).await()
     }
 
     suspend fun applyDamageToRemotePlayer(
@@ -227,7 +266,7 @@ class FpsRepository(appContext: Context) {
                 updates["alphaScore"] = aScore
                 updates["bravoScore"] = bScore
                 updates["lastKillEvent"] = "$killerName|${killerTeam.key}|${victim.name}|${victim.team.key}|$weaponName|${if (headshot) "1" else "0"}"
-                if (aScore >= room.targetKills || bScore >= room.targetKills) {
+                if (!room.resolvedGameMode().isFreeForAll && (aScore >= room.targetKills || bScore >= room.targetKills)) {
                     updates["status"] = "FINISHED"
                     updates["winnerTeam"] = if (aScore >= room.targetKills) FpsTeam.ALPHA.key else FpsTeam.BRAVO.key
                 }
@@ -248,6 +287,19 @@ class FpsRepository(appContext: Context) {
                 return@addSnapshotListener
             }
             trySend(if (snap != null && snap.exists()) parseDoc(snap) else null)
+        }
+        awaitClose { reg.remove() }
+    }
+
+    // Propagates snapshot listener errors so the match screen can trigger automatic reconnect.
+    fun observeRoomWithStatus(roomId: String): Flow<Result<FpsRoomDoc?>> = callbackFlow {
+        val cleanId = roomId.uppercase().trim()
+        val reg: ListenerRegistration = col.document(cleanId).addSnapshotListener { snap, err ->
+            if (err != null) {
+                trySend(Result.failure(err))
+                return@addSnapshotListener
+            }
+            trySend(Result.success(if (snap != null && snap.exists()) parseDoc(snap) else null))
         }
         awaitClose { reg.remove() }
     }
@@ -287,22 +339,7 @@ class FpsRepository(appContext: Context) {
             matchesWon = (existing?.matchesWon ?: 0) + (if (won) 1 else 0),
             bestStreak = maxOf(existing?.bestStreak ?: 0, bestStreak.coerceAtLeast(0))
         )
-        val payload = hashMapOf<String, Any>(
-            "userId" to updated.userId,
-            "displayName" to updated.displayName,
-            "avatarBase64" to updated.avatarBase64,
-            "xp" to updated.xp,
-            "level" to updated.level,
-            "kills" to updated.kills,
-            "deaths" to updated.deaths,
-            "headshots" to updated.headshots,
-            "shotsHit" to updated.shotsHit,
-            "matchesPlayed" to updated.matchesPlayed,
-            "matchesWon" to updated.matchesWon,
-            "bestStreak" to updated.bestStreak,
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-        ref.set(payload).await()
+        writeStatsDoc(updated)
         updated to xpGained
     }
 
@@ -334,6 +371,128 @@ class FpsRepository(appContext: Context) {
         awaitClose { reg.remove() }
     }
 
+    // Observes the signed-in user's daily missions, resetting cleanly if the UTC date rolled over.
+    fun observeDailyMissions(uid: String): Flow<FpsDailyMissionsDoc> = callbackFlow {
+        val reg: ListenerRegistration = missionsCol.document(uid).addSnapshotListener { snap, err ->
+            val today = todayUtcDateKey()
+            if (err != null || snap == null || !snap.exists()) {
+                trySend(FpsDailyMissionsDoc(userId = uid, dateKey = today))
+                return@addSnapshotListener
+            }
+            val parsed = parseMissionsDoc(snap, uid)
+            if (parsed.dateKey != today) {
+                trySend(FpsDailyMissionsDoc(userId = uid, dateKey = today))
+            } else {
+                trySend(parsed)
+            }
+        }
+        awaitClose { reg.remove() }
+    }
+
+    // Records post-match progress into `/fpsMissions/{uid}` for today's UTC date key.
+    suspend fun recordMatchMissions(
+        uid: String,
+        kills: Int,
+        headshots: Int,
+        won: Boolean
+    ): Result<FpsDailyMissionsDoc> = runCatching {
+        val today = todayUtcDateKey()
+        val ref = missionsCol.document(uid)
+        val snap = ref.get().await()
+        val base = if (snap.exists()) {
+            val parsed = parseMissionsDoc(snap, uid)
+            if (parsed.dateKey == today) parsed else FpsDailyMissionsDoc(userId = uid, dateKey = today)
+        } else {
+            FpsDailyMissionsDoc(userId = uid, dateKey = today)
+        }
+        val updated = base.copy(
+            userId = uid,
+            dateKey = today,
+            matchesPlayed = (base.matchesPlayed + 1).coerceIn(0, 10_000),
+            kills = (base.kills + kills.coerceAtLeast(0)).coerceIn(0, 100_000),
+            headshots = (base.headshots + headshots.coerceAtLeast(0)).coerceIn(0, 100_000),
+            wins = (base.wins + if (won) 1 else 0).coerceIn(0, 10_000)
+        )
+        writeMissionsDoc(updated)
+        updated
+    }
+
+    // Validates completion and unclaimed status, marks mission claimed, and grants XP into `/fpsStats/{uid}`.
+    suspend fun claimMissionReward(
+        uid: String,
+        displayName: String,
+        avatarBase64: String,
+        missionId: String
+    ): Result<Pair<FpsDailyMissionsDoc, Int>> = runCatching {
+        val def = FpsMissionCatalog.byId(missionId) ?: error("Unknown mission")
+        val today = todayUtcDateKey()
+        val ref = missionsCol.document(uid)
+        val snap = ref.get().await()
+        if (!snap.exists()) error("Mission progress not found")
+        val current = parseMissionsDoc(snap, uid)
+        if (current.dateKey != today) error("Daily missions reset — play a match first")
+        if (!current.isComplete(def)) error("Mission not completed yet")
+        if (current.isClaimed(def)) error("Reward already claimed")
+
+        val updatedMissions = current.copy(
+            claimedIds = (current.claimedIds + def.id).distinct().take(16)
+        )
+        writeMissionsDoc(updatedMissions)
+
+        val statsRef = statsCol.document(uid)
+        val existingStats = parseStatsDoc(statsRef.get().await())
+        val newXp = ((existingStats?.xp ?: 0) + def.xpReward).coerceAtMost(10_000_000)
+        val updatedStats = FpsStats(
+            userId = uid,
+            displayName = displayName.ifBlank { existingStats?.displayName ?: "Player" }.take(30),
+            avatarBase64 = avatarBase64.take(24_000).ifBlank { existingStats?.avatarBase64.orEmpty() },
+            xp = newXp,
+            level = FpsStats.computeLevel(newXp),
+            kills = existingStats?.kills ?: 0,
+            deaths = existingStats?.deaths ?: 0,
+            headshots = existingStats?.headshots ?: 0,
+            shotsHit = existingStats?.shotsHit ?: 0,
+            matchesPlayed = existingStats?.matchesPlayed ?: 0,
+            matchesWon = existingStats?.matchesWon ?: 0,
+            bestStreak = existingStats?.bestStreak ?: 0
+        )
+        writeStatsDoc(updatedStats)
+        updatedMissions to def.xpReward
+    }
+
+    private suspend fun writeStatsDoc(updated: FpsStats) {
+        val payload = hashMapOf<String, Any>(
+            "userId" to updated.userId,
+            "displayName" to updated.displayName,
+            "avatarBase64" to updated.avatarBase64,
+            "xp" to updated.xp,
+            "level" to updated.level,
+            "kills" to updated.kills,
+            "deaths" to updated.deaths,
+            "headshots" to updated.headshots,
+            "shotsHit" to updated.shotsHit,
+            "matchesPlayed" to updated.matchesPlayed,
+            "matchesWon" to updated.matchesWon,
+            "bestStreak" to updated.bestStreak,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        statsCol.document(updated.userId).set(payload).await()
+    }
+
+    private suspend fun writeMissionsDoc(doc: FpsDailyMissionsDoc) {
+        val payload = hashMapOf<String, Any>(
+            "userId" to doc.userId,
+            "dateKey" to doc.dateKey,
+            "matchesPlayed" to doc.matchesPlayed,
+            "kills" to doc.kills,
+            "headshots" to doc.headshots,
+            "wins" to doc.wins,
+            "claimedIds" to doc.claimedIds.take(16),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        missionsCol.document(doc.userId).set(payload).await()
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun parseDoc(snap: DocumentSnapshot): FpsRoomDoc? {
         if (!snap.exists()) return null
@@ -343,6 +502,7 @@ class FpsRepository(appContext: Context) {
             hostUid = (d["hostUid"] as? String).orEmpty(),
             teamSize = (d["teamSize"] as? Number)?.toInt()?.coerceIn(1, 4) ?: 2,
             status = (d["status"] as? String).orEmpty().ifBlank { "WAITING" },
+            gameMode = (d["gameMode"] as? String).orEmpty().ifBlank { FpsGameMode.TDM.key },
             botDifficulty = (d["botDifficulty"] as? String).orEmpty().ifBlank { BotDifficulty.NORMAL.key },
             alphaScore = (d["alphaScore"] as? Number)?.toInt() ?: 0,
             bravoScore = (d["bravoScore"] as? Number)?.toInt() ?: 0,
@@ -386,6 +546,20 @@ class FpsRepository(appContext: Context) {
             matchesPlayed = (d["matchesPlayed"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
             matchesWon = (d["matchesWon"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
             bestStreak = (d["bestStreak"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            updatedAt = snap.getTimestamp("updatedAt")
+        )
+    }
+
+    private fun parseMissionsDoc(snap: DocumentSnapshot, fallbackUid: String): FpsDailyMissionsDoc {
+        val d = snap.data ?: return FpsDailyMissionsDoc(userId = fallbackUid, dateKey = todayUtcDateKey())
+        return FpsDailyMissionsDoc(
+            userId = (d["userId"] as? String).orEmpty().ifBlank { fallbackUid },
+            dateKey = (d["dateKey"] as? String).orEmpty(),
+            matchesPlayed = (d["matchesPlayed"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            kills = (d["kills"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            headshots = (d["headshots"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            wins = (d["wins"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            claimedIds = (d["claimedIds"] as? List<*>)?.mapNotNull { it as? String }.orEmpty(),
             updatedAt = snap.getTimestamp("updatedAt")
         )
     }

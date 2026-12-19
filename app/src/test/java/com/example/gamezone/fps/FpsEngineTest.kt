@@ -107,5 +107,62 @@ class FpsEngineTest {
         assertEquals(75, stats.winRatePercent)
         assertEquals(0.5f, stats.xpProgress, 0.01f)
     }
+
+    @Test
+    fun `modes new weapons loadout daily missions and ffa raycast behave properly`() {
+        assertEquals(FpsGameMode.FFA, FpsGameMode.fromKey("FFA"))
+        assertEquals(FpsGameMode.GUN_GAME, FpsGameMode.fromKey("gun_game"))
+        assertTrue(FpsGameMode.FFA.isFreeForAll)
+        assertTrue(FpsGameMode.GUN_GAME.isFreeForAll)
+        assertTrue(!FpsGameMode.TDM.isFreeForAll)
+
+        // All 6 weapons exist with balanced stats and Gun Game ends on Knife
+        assertEquals(6, FpsWeapon.entries.size)
+        assertEquals(FpsWeapon.KNIFE, FpsWeapon.gunGameLadder.last())
+        assertTrue(FpsWeapon.SMG.fireIntervalMs < FpsWeapon.RIFLE.fireIntervalMs)
+        assertTrue(FpsWeapon.KNIFE.isMelee)
+        assertTrue(FpsWeapon.KNIFE.moveSpeedBonus > FpsWeapon.RIFLE.moveSpeedBonus)
+        assertTrue(FpsWeapon.PISTOL.slot == FpsWeaponSlot.SECONDARY)
+
+        val loadout = FpsLoadout(FpsWeapon.SMG, FpsWeapon.PISTOL, FpsCrosshairColor.CYAN)
+        assertEquals(listOf(FpsWeapon.SMG, FpsWeapon.PISTOL, FpsWeapon.KNIFE), loadout.slotWeapons())
+
+        // Daily missions progress & completion
+        val missionDoc = FpsDailyMissionsDoc(
+            userId = "u1",
+            dateKey = "2026-12-19",
+            matchesPlayed = 2,
+            kills = 12,
+            headshots = 10,
+            wins = 1,
+            claimedIds = listOf(FpsMissionCatalog.ID_PLAY_2)
+        )
+        val playDef = FpsMissionCatalog.byId(FpsMissionCatalog.ID_PLAY_2)!!
+        val hsDef = FpsMissionCatalog.byId(FpsMissionCatalog.ID_HEADSHOTS_10)!!
+        val killsDef = FpsMissionCatalog.byId(FpsMissionCatalog.ID_KILLS_15)!!
+        assertTrue(missionDoc.isComplete(playDef) && missionDoc.isClaimed(playDef))
+        assertTrue(missionDoc.isComplete(hsDef) && !missionDoc.isClaimed(hsDef))
+        assertTrue(!missionDoc.isComplete(killsDef))
+
+        // In FFA mode, castShot(allowAllTargets = true) hits same-team players
+        val sameTeamTarget = FpsPlayerState(
+            uid = "ally_in_ffa",
+            name = "Ghost",
+            team = FpsTeam.ALPHA,
+            x = 10f, y = 0f, z = -10f,
+            hp = 100, alive = true
+        )
+        val ffaHit = FpsMap.castShot(
+            ox = 10f, oy = 1.62f, oz = 0f,
+            dx = 0f, dy = 0f, dz = -1f,
+            shooterUid = "me",
+            shooterTeam = FpsTeam.ALPHA,
+            players = listOf(sameTeamTarget),
+            maxRange = 40f,
+            allowAllTargets = true
+        )
+        assertEquals("ally_in_ffa", ffaHit.hitPlayerUid)
+    }
 }
+
 

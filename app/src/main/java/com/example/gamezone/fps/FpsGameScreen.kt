@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.opengl.GLSurfaceView
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -88,6 +91,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -138,6 +142,7 @@ fun FpsGameScreen(
     localAvatarBase64: String = "",
     localTeam: FpsTeam,
     initialBotDifficulty: BotDifficulty = BotDifficulty.NORMAL,
+    initialGameMode: FpsGameMode = FpsGameMode.TDM,
     isOnline: Boolean,
     soundEnabled: Boolean,
     onToggleSound: () -> Unit,
@@ -151,6 +156,7 @@ fun FpsGameScreen(
     val repo = remember(context) { FpsRepository(context.applicationContext) }
     val settingsStore = remember(context) { FpsSettingsStore(context.applicationContext) }
     val fpsSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = FpsSettings())
+    val loadout by settingsStore.loadoutFlow.collectAsStateWithLifecycle(initialValue = FpsLoadout())
     val latestVibration by rememberUpdatedState(fpsSettings.vibrationEnabled)
     val latestLeftHanded by rememberUpdatedState(fpsSettings.leftHanded)
 
@@ -181,7 +187,7 @@ fun FpsGameScreen(
 
     var isHost by remember { mutableStateOf(!isOnline) }
     var engineRef: FpsGameEngine? = null
-    val engine = remember(roomId, matchSize, localUid) {
+    val engine = remember(roomId, matchSize, localUid, initialGameMode) {
         FpsGameEngine(
             localUid = localUid,
             localName = localName,
@@ -190,6 +196,8 @@ fun FpsGameScreen(
             isOnline = isOnline,
             isHost = !isOnline,
             initialBotDifficulty = initialBotDifficulty,
+            initialGameMode = initialGameMode,
+            initialLoadout = loadout,
             sound = sound,
             onOnlineDamageEvent = { victimUid, dmg, killerName, headshot, weaponName ->
                 if (isOnline) {
@@ -225,33 +233,72 @@ fun FpsGameScreen(
     }
     engineRef = engine
 
-    // Apply live DataStore settings changes immediately to the simulation engine
+    // Apply live DataStore settings and weapon loadout changes immediately
     LaunchedEffect(fpsSettings) {
         engine.settings = fpsSettings
     }
+    LaunchedEffect(loadout) {
+        engine.applyLoadout(loadout)
+    }
 
-    // Online Firestore sync loop (observe room + push player/bot/pickup packet ~6Hz)
+    // Online Firestore sync loop with RTT ping measurement & automatic reconnect
     LaunchedEffect(isOnline, roomId) {
-        if (!isOnline) return@LaunchedEffect
+        if (!isOnline) {
+            engine.connectionState = FpsConnectionState.LOCAL
+            engine.pingMs = -1
+            return@LaunchedEffect
+        }
         var initialized = false
-        launch {
-            repo.observeRoom(roomId).collect { doc ->
-                if (doc == null) return@collect
-                val hostNow = doc.hostUid == localUid
-                isHost = hostNow
-                engine.isHost = hostNow
-                if (!initialized) {
-                    initialized = true
-                    val teams = doc.memberUids.associateWith { doc.playerTeam(it) }
-                    engine.setupInitialRoster(teams, doc.nameMap)
+        var consecutiveFailures = 0
+        var reconnectAttempt = 0
+        var listenerJob: Job? = null
+
+        fun startRoomListener() {
+            listenerJob?.cancel()
+            listenerJob = launch {
+                repo.observeRoomWithStatus(roomId).collect { res ->
+                    res.onSuccess { doc ->
+                        if (doc == null) return@onSuccess
+                        consecutiveFailures = 0
+                        reconnectAttempt = 0
+                        engine.reconnectAttempt = 0
+                        engine.connectionState = FpsConnectionState.CONNECTED
+                        val hostNow = doc.hostUid == localUid
+                        isHost = hostNow
+                        engine.isHost = hostNow
+                        if (!initialized) {
+                            initialized = true
+                            val teams = doc.memberUids.associateWith { doc.playerTeam(it) }
+                            engine.setupInitialRoster(teams, doc.nameMap)
+                        }
+                        engine.applyRemoteRoomState(doc)
+                    }.onFailure {
+                        consecutiveFailures++
+                        reconnectAttempt++
+                        engine.reconnectAttempt = reconnectAttempt
+                        engine.connectionState = if (reconnectAttempt >= 4) {
+                            FpsConnectionState.OFFLINE
+                        } else {
+                            FpsConnectionState.RECONNECTING
+                        }
+                    }
                 }
-                engine.applyRemoteRoomState(doc)
             }
         }
+
+        engine.connectionState = FpsConnectionState.CONNECTED
+        startRoomListener()
+
         while (isActive) {
-            delay(165L)
+            val waitMs = if (engine.connectionState == FpsConnectionState.RECONNECTING || engine.connectionState == FpsConnectionState.OFFLINE) {
+                (1500L * reconnectAttempt.coerceIn(1, 5)).coerceAtMost(8000L)
+            } else {
+                165L
+            }
+            delay(waitMs)
             val me = engine.getLocalPlayerState() ?: continue
-            repo.pushPlayerState(
+            val t0 = SystemClock.elapsedRealtime()
+            val pushRes = repo.pushPlayerState(
                 roomId = roomId,
                 localState = me,
                 extraBots = if (isHost) engine.getBotStatesForSync() else emptyMap(),
@@ -260,6 +307,29 @@ fun FpsGameScreen(
                 pickupMask = if (isHost) engine.encodePickupMask() else null,
                 finishedWinner = if (isHost && engine.hudState.matchFinished) engine.hudState.winnerTeam else null
             )
+            val rtt = (SystemClock.elapsedRealtime() - t0).toInt().coerceIn(1, 999)
+            pushRes.onSuccess {
+                val wasDown = engine.connectionState != FpsConnectionState.CONNECTED
+                consecutiveFailures = 0
+                reconnectAttempt = 0
+                engine.reconnectAttempt = 0
+                engine.pingMs = rtt
+                engine.connectionState = FpsConnectionState.CONNECTED
+                if (wasDown) startRoomListener()
+            }.onFailure {
+                consecutiveFailures++
+                if (consecutiveFailures >= 2) {
+                    reconnectAttempt++
+                    engine.reconnectAttempt = reconnectAttempt
+                    engine.pingMs = -1
+                    engine.connectionState = if (reconnectAttempt >= 4) {
+                        FpsConnectionState.OFFLINE
+                    } else {
+                        FpsConnectionState.RECONNECTING
+                    }
+                    startRoomListener()
+                }
+            }
         }
     }
 
@@ -271,14 +341,18 @@ fun FpsGameScreen(
         }
     }
 
-    // Persist XP, level, and combat stats once per completed match
+    // Persist XP, level, combat stats, and daily mission progress once per completed match
     var statsSaved by remember(roomId) { mutableStateOf(false) }
     var earnedXp by remember(roomId) { mutableStateOf<Int?>(null) }
     var updatedLevel by remember(roomId) { mutableStateOf<Int?>(null) }
     LaunchedEffect(hud.matchFinished) {
         if (hud.matchFinished && !statsSaved) {
             statsSaved = true
-            val won = hud.winnerTeam == hud.localTeam
+            val won = if (hud.gameMode.isFreeForAll) {
+                hud.winnerUid == localUid
+            } else {
+                hud.winnerTeam == hud.localTeam
+            }
             repo.saveMatchResultStats(
                 uid = localUid,
                 displayName = localName,
@@ -293,6 +367,12 @@ fun FpsGameScreen(
                 earnedXp = xpGain
                 updatedLevel = stats.level
             }
+            repo.recordMatchMissions(
+                uid = localUid,
+                kills = hud.myKills,
+                headshots = hud.myHeadshots,
+                won = won
+            )
         }
     }
 
@@ -425,7 +505,7 @@ fun FpsGameScreen(
                 val cy = size.height * 0.5f
                 val gap = if (hud.isScoped) 5f else 11f
                 val len = if (hud.isScoped) 10f else 14f
-                val col = if (hud.isScoped) Color(0xFFEF4444) else Color(0xFF22C55E)
+                val col = if (hud.isScoped) Color(0xFFEF4444) else loadout.crosshairColor.color
                 drawLine(col, Offset(cx - gap - len, cy), Offset(cx - gap, cy), 3.2f, StrokeCap.Round)
                 drawLine(col, Offset(cx + gap, cy), Offset(cx + gap + len, cy), 3.2f, StrokeCap.Round)
                 drawLine(col, Offset(cx, cy - gap - len), Offset(cx, cy - gap), 3.2f, StrokeCap.Round)
@@ -490,19 +570,59 @@ fun FpsGameScreen(
                 hud = hud,
                 modifier = Modifier.size(96.dp)
             )
-            if (fpsSettings.showFps) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.58f),
-                    modifier = Modifier.testTag("fps_counter_pill")
-                ) {
-                    Text(
-                        text = "${hud.fpsEstimate} FPS",
-                        color = if (hud.fpsEstimate >= 45) Color(0xFF4ADE80) else Color(0xFFFDE047),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (fpsSettings.showFps) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier.testTag("fps_counter_pill")
+                    ) {
+                        Text(
+                            text = "${hud.fpsEstimate} FPS",
+                            color = if (hud.fpsEstimate >= 45) Color(0xFF4ADE80) else Color(0xFFFDE047),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (isOnline) {
+                    val pingColor = when {
+                        hud.connectionState != FpsConnectionState.CONNECTED -> Color(0xFFF87171)
+                        hud.pingMs < 0 -> Color(0xFF94A3B8)
+                        hud.pingMs < 85 -> Color(0xFF4ADE80)
+                        hud.pingMs < 150 -> Color(0xFFFDE047)
+                        else -> Color(0xFFF87171)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.62f),
+                        modifier = Modifier.testTag("fps_ping_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (hud.connectionState == FpsConnectionState.CONNECTED) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                contentDescription = "Connection status",
+                                tint = pingColor,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = when {
+                                    hud.connectionState == FpsConnectionState.RECONNECTING -> "RETRY #${hud.reconnectAttempt}"
+                                    hud.connectionState == FpsConnectionState.OFFLINE -> "OFFLINE"
+                                    hud.pingMs > 0 -> "${hud.pingMs} ms"
+                                    else -> "SYNC"
+                                },
+                                color = pingColor,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -525,14 +645,69 @@ fun FpsGameScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("CT ${hud.alphaScore}", color = FpsTeam.ALPHA.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val m = hud.timeLeftSec / 60
-                        val s = hud.timeLeftSec % 60
-                        Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("FIRST TO ${hud.targetKills}", color = Color(0xFFCBD5E1), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                    if (hud.gameMode == FpsGameMode.TDM) {
+                        Text("CT ${hud.alphaScore}", color = FpsTeam.ALPHA.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val m = hud.timeLeftSec / 60
+                            val s = hud.timeLeftSec % 60
+                            Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("FIRST TO ${hud.targetKills}", color = Color(0xFFCBD5E1), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text("${hud.bravoScore} T", color = FpsTeam.BRAVO.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    } else {
+                        val leaderKills = hud.scoreboard.maxOfOrNull { it.kills } ?: 0
+                        Text("YOU ${hud.myKills}", color = Color(0xFF4ADE80), fontSize = 15.sp, fontWeight = FontWeight.Black)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val m = hud.timeLeftSec / 60
+                            val s = hud.timeLeftSec % 60
+                            Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            val sub = if (hud.gameMode == FpsGameMode.GUN_GAME) {
+                                "TIER ${hud.gunGameTier + 1}/${hud.gunGameMaxTier}"
+                            } else {
+                                "FFA • TOP $leaderKills/${hud.targetKills}"
+                            }
+                            Text(sub, color = Color(0xFFFDE047), fontSize = 8.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Text("TOP $leaderKills", color = Color(0xFFF59E0B), fontSize = 15.sp, fontWeight = FontWeight.Black)
                     }
-                    Text("${hud.bravoScore} T", color = FpsTeam.BRAVO.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                }
+            }
+
+            if (isOnline && (hud.connectionState == FpsConnectionState.RECONNECTING || hud.connectionState == FpsConnectionState.OFFLINE)) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF991B1B).copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .border(1.dp, Color(0xFFFCA5A5), CircleShape)
+                        .testTag("fps_reconnecting_banner")
+                ) {
+                    Text(
+                        text = if (hud.connectionState == FpsConnectionState.OFFLINE) {
+                            "Connection lost — retrying…"
+                        } else {
+                            "Reconnecting to match (attempt ${hud.reconnectAttempt})…"
+                        },
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (hud.tierUpBannerAlpha > 0.06f && hud.tierUpBannerText.isNotBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF7C3AED).copy(alpha = hud.tierUpBannerAlpha.coerceIn(0f, 0.94f)),
+                    modifier = Modifier.border(1.dp, Color(0xFFFDE047), CircleShape)
+                ) {
+                    Text(
+                        text = hud.tierUpBannerText,
+                        color = Color(0xFFFDE047),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
                 }
             }
 
@@ -691,36 +866,60 @@ fun FpsGameScreen(
                     modifier = Modifier.width(116.dp).height(7.dp).clip(CircleShape)
                 )
                 Text(
-                    text = if (hud.isReloading) "RELOAD…" else "${hud.ammoInMag}/${hud.weapon.magSize}",
+                    text = when {
+                        hud.weapon.isMelee -> "MELEE"
+                        hud.isReloading -> "RELOAD…"
+                        else -> "${hud.ammoInMag}/${hud.weapon.magSize}"
+                    },
                     color = Color(0xFFFDE047),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Black
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FpsWeapon.entries.forEach { wep ->
-                    val selected = hud.weapon == wep
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(
-                                1.dp,
-                                if (selected) Color.White else Color.White.copy(alpha = 0.25f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { engine.selectWeapon(wep) }
-                            .testTag("fps_weapon_${wep.shortName.lowercase()}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-                            Text(
-                                text = wep.shortName,
-                                color = if (selected) Color(0xFF0F172A) else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
+            if (hud.gameMode == FpsGameMode.GUN_GAME) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF7C3AED).copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .height(40.dp)
+                        .border(1.dp, Color(0xFFFDE047), RoundedCornerShape(10.dp))
+                        .testTag("fps_gun_game_tier_pill")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                        Text(
+                            text = "TIER ${hud.gunGameTier + 1}/${hud.gunGameMaxTier} • ${hud.weapon.label}",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    loadout.slotWeapons().forEach { wep ->
+                        val selected = hud.weapon == wep
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (selected) Color.White else Color.White.copy(alpha = 0.25f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { engine.selectWeapon(wep) }
+                                .testTag("fps_weapon_${wep.shortName.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = wep.shortName,
+                                    color = if (selected) Color(0xFF0F172A) else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                         }
                     }
                 }
@@ -760,25 +959,27 @@ fun FpsGameScreen(
                 Text("FIRE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
             }
 
-            // Scope / ADS Button
-            Surface(
-                shape = CircleShape,
-                color = if (hud.isScoped) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.72f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 6.dp, top = 6.dp)
-                    .size(52.dp)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
-                    .clickable { engine.toggleScope() }
-                    .testTag("fps_scope_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.MyLocation,
-                        contentDescription = "Scope / ADS",
-                        tint = if (hud.isScoped) Color(0xFF0F172A) else Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
+            // Scope / ADS Button (hidden when holding Knife melee)
+            if (!hud.weapon.isMelee) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (hud.isScoped) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp, top = 6.dp)
+                        .size(52.dp)
+                        .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                        .clickable { engine.toggleScope() }
+                        .testTag("fps_scope_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.MyLocation,
+                            contentDescription = "Scope / ADS",
+                            tint = if (hud.isScoped) Color(0xFF0F172A) else Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
@@ -1004,7 +1205,11 @@ fun FpsGameScreen(
 
         // 14. Victory / Match Scoreboard Overlay + XP Earned & Level Badge
         if (hud.matchFinished) {
-            val won = hud.winnerTeam == hud.localTeam
+            val won = if (hud.gameMode.isFreeForAll) {
+                hud.winnerUid == localUid
+            } else {
+                hud.winnerTeam == hud.localTeam
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1030,7 +1235,11 @@ fun FpsGameScreen(
                             fontWeight = FontWeight.Black
                         )
                         Text(
-                            text = "CT ${hud.alphaScore}  —  ${hud.bravoScore} T",
+                            text = if (hud.gameMode.isFreeForAll) {
+                                "${hud.gameMode.label} • Winner: ${hud.winnerName.ifBlank { "Top Player" }}"
+                            } else {
+                                "CT ${hud.alphaScore}  —  ${hud.bravoScore} T"
+                            },
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold
@@ -1136,7 +1345,7 @@ private fun FpsMiniMapRadar(hud: FpsHudState, modifier: Modifier = Modifier) {
             for (p in hud.minimapPlayers) {
                 if (!p.alive) continue
                 val pt = toMap(p.x, p.z)
-                val isAlly = p.team == hud.localTeam
+                val isAlly = !hud.gameMode.isFreeForAll && p.team == hud.localTeam
                 if (isAlly) {
                     drawCircle(Color(0xFF38BDF8), radius = 3.2f, center = pt)
                 } else if (uavActive) {

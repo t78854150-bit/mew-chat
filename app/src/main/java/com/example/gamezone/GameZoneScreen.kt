@@ -31,8 +31,10 @@ import androidx.compose.material.icons.filled.Grid3x3
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.gamezone.fps.BotDifficulty
 import com.example.gamezone.fps.FpsBackgroundSession
+import com.example.gamezone.fps.FpsGameMode
 import com.example.gamezone.fps.FpsMatchSize
 import com.example.gamezone.fps.FpsRepository
 import com.example.gamezone.fps.FpsTeam
@@ -83,9 +86,11 @@ fun GameZoneScreen(
     onToggleSound: () -> Unit,
     onStartLocalLudo: () -> Unit,
     onOpenOnlineLudo: (gameId: String, playerCount: Int) -> Unit,
-    onStartLocalFps: (teamSize: Int, team: FpsTeam, difficulty: BotDifficulty) -> Unit,
+    onStartLocalFps: (teamSize: Int, team: FpsTeam, difficulty: BotDifficulty, gameMode: FpsGameMode) -> Unit,
     onOpenFpsLobby: (roomId: String, teamSize: Int) -> Unit,
     onOpenFpsLeaderboard: () -> Unit,
+    onOpenFpsLoadout: () -> Unit,
+    onOpenFpsMissions: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -113,6 +118,7 @@ fun GameZoneScreen(
     var selectedFpsSize by remember { mutableStateOf(FpsMatchSize.V2) }
     var selectedFpsTeam by remember { mutableStateOf(FpsTeam.ALPHA) }
     var selectedBotDifficulty by remember { mutableStateOf(BotDifficulty.NORMAL) }
+    var selectedFpsMode by remember { mutableStateOf(FpsGameMode.TDM) }
     var fpsJoinCode by remember { mutableStateOf("") }
     var fpsBusy by remember { mutableStateOf(false) }
     var fpsError by remember { mutableStateOf<String?>(null) }
@@ -477,6 +483,40 @@ fun GameZoneScreen(
                                 Text("Join Squad Room Code", fontWeight = FontWeight.Bold)
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenFpsLoadout,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFBAE6FD)),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("game_zone_fps_loadout")
+                                ) {
+                                    Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Loadout", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenFpsMissions,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF6EE7B7)),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("game_zone_fps_missions")
+                                ) {
+                                    Icon(Icons.Default.TaskAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Missions", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+
                             OutlinedButton(
                                 onClick = onOpenFpsLeaderboard,
                                 shape = RoundedCornerShape(14.dp),
@@ -719,6 +759,33 @@ fun GameZoneScreen(
             title = { Text("Strike Zone 3D • Quick Match", fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Game Mode:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsGameMode.entries.forEach { m ->
+                            val sel = selectedFpsMode == m
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsMode = m }
+                                    .testTag("fps_local_mode_${m.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = m.shortLabel,
+                                        color = if (sel) Color(0xFF0F172A) else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text("Match Size:")
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FpsMatchSize.entries.forEach { sz ->
@@ -739,22 +806,24 @@ fun GameZoneScreen(
                             }
                         }
                     }
-                    Text("Choose Your Team:")
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FpsTeam.entries.forEach { t ->
-                            val sel = selectedFpsTeam == t
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (sel) t.color else Color(0xFF1E293B),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { selectedFpsTeam = t }
-                                    .testTag("fps_local_team_${t.shortLabel.lowercase()}")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(t.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    if (!selectedFpsMode.isFreeForAll) {
+                        Text("Choose Your Team:")
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FpsTeam.entries.forEach { t ->
+                                val sel = selectedFpsTeam == t
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (sel) t.color else Color(0xFF1E293B),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedFpsTeam = t }
+                                        .testTag("fps_local_team_${t.shortLabel.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(t.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
@@ -785,7 +854,7 @@ fun GameZoneScreen(
                 Button(
                     onClick = {
                         showFpsLocalDialog = false
-                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam, selectedBotDifficulty)
+                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam, selectedBotDifficulty, selectedFpsMode)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
                     modifier = Modifier.height(48.dp).testTag("fps_local_start_confirm")
@@ -811,7 +880,34 @@ fun GameZoneScreen(
             title = { Text("Create 3D Squad Room", fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Select format (you can assign any player to Blue CT or Amber T in the lobby):")
+                    Text("Game Mode:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsGameMode.entries.forEach { m ->
+                            val sel = selectedFpsMode == m
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFFF59E0B) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsMode = m }
+                                    .testTag("fps_create_mode_${m.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = m.shortLabel,
+                                        color = if (sel) Color(0xFF0F172A) else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("Select format (you can assign sides in TDM inside the lobby):")
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FpsMatchSize.entries.forEach { sz ->
                             val sel = selectedFpsSize == sz
@@ -868,7 +964,7 @@ fun GameZoneScreen(
                         fpsBusy = true
                         fpsError = null
                         scope.launch {
-                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize, selectedBotDifficulty)
+                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize, selectedBotDifficulty, selectedFpsMode)
                                 .onSuccess { created ->
                                     FpsBackgroundSession.startWatching(
                                         appContext = context.applicationContext,

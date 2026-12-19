@@ -12,6 +12,26 @@ const val FPS_GRENADE_RADIUS = 8.5f
 const val FPS_GRENADE_MAX_DMG = 105
 const val FPS_GRENADE_FUSE_SEC = 1.65f
 
+// Selectable game modes in Strike Zone 3D (synced across lobby and online matches)
+enum class FpsGameMode(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+    val isFreeForAll: Boolean
+) {
+    TDM("TDM", "Team Deathmatch", "TDM", "Blue CT vs Amber T", isFreeForAll = false),
+    FFA("FFA", "Free-for-All", "FFA", "Every player for themselves", isFreeForAll = true),
+    GUN_GAME("GUN_GAME", "Gun Game", "GUN GAME", "6-weapon kill ladder to Knife", isFreeForAll = true);
+
+    companion object {
+        fun fromKey(raw: String?): FpsGameMode =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: TDM
+    }
+}
+
+enum class FpsWeaponSlot { PRIMARY, SECONDARY, MELEE }
+
 // Bot difficulty presets controlling reaction speed, accuracy, movement, and burst cadence
 enum class BotDifficulty(
     val key: String,
@@ -96,6 +116,86 @@ data class FpsSettings(
     val showFps: Boolean = true,
     val vibrationEnabled: Boolean = true
 )
+
+// Selectable crosshair colors saved in the player's DataStore loadout
+enum class FpsCrosshairColor(val key: String, val label: String, val colorHex: Long) {
+    GREEN("GREEN", "Green", 0xFF22C55E),
+    CYAN("CYAN", "Cyan", 0xFF38BDF8),
+    AMBER("AMBER", "Amber", 0xFFFDE047),
+    RED("RED", "Red", 0xFFEF4444),
+    PINK("PINK", "Pink", 0xFFF472B6),
+    WHITE("WHITE", "White", 0xFFFFFFFF);
+
+    val color: Color get() = Color(colorHex)
+
+    companion object {
+        fun fromKey(raw: String?): FpsCrosshairColor =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: GREEN
+    }
+}
+
+// DataStore-persisted weapon loadout and crosshair customization
+data class FpsLoadout(
+    val primaryWeapon: FpsWeapon = FpsWeapon.RIFLE,
+    val secondaryWeapon: FpsWeapon = FpsWeapon.PISTOL,
+    val crosshairColor: FpsCrosshairColor = FpsCrosshairColor.GREEN
+) {
+    fun slotWeapons(): List<FpsWeapon> = listOf(primaryWeapon, secondaryWeapon, FpsWeapon.KNIFE)
+}
+
+enum class FpsConnectionState(val label: String) {
+    LOCAL("LOCAL"),
+    CONNECTED("ONLINE"),
+    RECONNECTING("RECONNECTING"),
+    OFFLINE("OFFLINE")
+}
+
+// Daily mission blueprint stored and progressed per UTC date in `/fpsMissions/{userId}`
+data class FpsMissionDef(
+    val id: String,
+    val title: String,
+    val description: String,
+    val target: Int,
+    val xpReward: Int
+)
+
+object FpsMissionCatalog {
+    const val ID_PLAY_2 = "play_2"
+    const val ID_KILLS_15 = "kills_15"
+    const val ID_HEADSHOTS_10 = "headshots_10"
+    const val ID_WIN_3 = "win_3"
+
+    val dailyMissions: List<FpsMissionDef> = listOf(
+        FpsMissionDef(ID_PLAY_2, "Active Duty", "Complete 2 matches", target = 2, xpReward = 150),
+        FpsMissionDef(ID_KILLS_15, "Sharp Shooter", "Score 15 eliminations", target = 15, xpReward = 200),
+        FpsMissionDef(ID_HEADSHOTS_10, "Headhunter", "Land 10 headshots", target = 10, xpReward = 250),
+        FpsMissionDef(ID_WIN_3, "Match Winner", "Win 3 matches", target = 3, xpReward = 350)
+    )
+
+    fun byId(id: String): FpsMissionDef? = dailyMissions.firstOrNull { it.id == id }
+}
+
+data class FpsDailyMissionsDoc(
+    val userId: String = "",
+    val dateKey: String = "",
+    val matchesPlayed: Int = 0,
+    val kills: Int = 0,
+    val headshots: Int = 0,
+    val wins: Int = 0,
+    val claimedIds: List<String> = emptyList(),
+    val updatedAt: Timestamp? = null
+) {
+    fun progressFor(missionId: String): Int = when (missionId) {
+        FpsMissionCatalog.ID_PLAY_2 -> matchesPlayed
+        FpsMissionCatalog.ID_KILLS_15 -> kills
+        FpsMissionCatalog.ID_HEADSHOTS_10 -> headshots
+        FpsMissionCatalog.ID_WIN_3 -> wins
+        else -> 0
+    }
+
+    fun isComplete(def: FpsMissionDef): Boolean = progressFor(def.id) >= def.target
+    fun isClaimed(def: FpsMissionDef): Boolean = def.id in claimedIds
+}
 
 enum class FpsPickupType(val key: String, val label: String) {
     HEALTH("HEALTH", "+HP"),
@@ -215,6 +315,7 @@ enum class FpsWeapon(
     val id: Int,
     val label: String,
     val shortName: String,
+    val slot: FpsWeaponSlot,
     val damage: Int,
     val headshotMultiplier: Float,
     val fireIntervalMs: Long,
@@ -226,12 +327,15 @@ enum class FpsWeapon(
     val pellets: Int,
     val recoilKickPitch: Float,
     val isFullScope: Boolean,
-    val maxRange: Float
+    val isMelee: Boolean,
+    val maxRange: Float,
+    val moveSpeedBonus: Float
 ) {
     RIFLE(
         id = 0,
         label = "AKR-12 Rifle",
         shortName = "RIFLE",
+        slot = FpsWeaponSlot.PRIMARY,
         damage = 28,
         headshotMultiplier = 1.9f,
         fireIntervalMs = 115L,
@@ -243,12 +347,15 @@ enum class FpsWeapon(
         pellets = 1,
         recoilKickPitch = 1.15f,
         isFullScope = false,
-        maxRange = 110f
+        isMelee = false,
+        maxRange = 110f,
+        moveSpeedBonus = 0f
     ),
     SHOTGUN(
         id = 1,
         label = "M870 Tactical",
         shortName = "SHOTGUN",
+        slot = FpsWeaponSlot.PRIMARY,
         damage = 19,
         headshotMultiplier = 1.6f,
         fireIntervalMs = 680L,
@@ -260,12 +367,15 @@ enum class FpsWeapon(
         pellets = 6,
         recoilKickPitch = 4.2f,
         isFullScope = false,
-        maxRange = 36f
+        isMelee = false,
+        maxRange = 36f,
+        moveSpeedBonus = -0.35f
     ),
     SNIPER(
         id = 2,
         label = "AWM Sniper",
         shortName = "SNIPER",
+        slot = FpsWeaponSlot.PRIMARY,
         damage = 96,
         headshotMultiplier = 2.0f,
         fireIntervalMs = 1180L,
@@ -277,11 +387,80 @@ enum class FpsWeapon(
         pellets = 1,
         recoilKickPitch = 5.8f,
         isFullScope = true,
-        maxRange = 160f
+        isMelee = false,
+        maxRange = 160f,
+        moveSpeedBonus = -0.65f
+    ),
+    SMG(
+        id = 3,
+        label = "MP5-K SMG",
+        shortName = "SMG",
+        slot = FpsWeaponSlot.PRIMARY,
+        damage = 19,
+        headshotMultiplier = 1.75f,
+        fireIntervalMs = 74L,
+        magSize = 35,
+        reloadMs = 1120L,
+        adsFov = 50f,
+        baseSpreadDeg = 2.3f,
+        adsSpreadDeg = 0.75f,
+        pellets = 1,
+        recoilKickPitch = 0.78f,
+        isFullScope = false,
+        isMelee = false,
+        maxRange = 68f,
+        moveSpeedBonus = 0.55f
+    ),
+    PISTOL(
+        id = 4,
+        label = "USP-T Pistol",
+        shortName = "PISTOL",
+        slot = FpsWeaponSlot.SECONDARY,
+        damage = 24,
+        headshotMultiplier = 2.0f,
+        fireIntervalMs = 215L,
+        magSize = 12,
+        reloadMs = 960L,
+        adsFov = 56f,
+        baseSpreadDeg = 1.8f,
+        adsSpreadDeg = 0.45f,
+        pellets = 1,
+        recoilKickPitch = 1.35f,
+        isFullScope = false,
+        isMelee = false,
+        maxRange = 58f,
+        moveSpeedBonus = 0.8f
+    ),
+    KNIFE(
+        id = 5,
+        label = "Tactical Knife",
+        shortName = "KNIFE",
+        slot = FpsWeaponSlot.MELEE,
+        damage = 65,
+        headshotMultiplier = 1.6f,
+        fireIntervalMs = 380L,
+        magSize = 1,
+        reloadMs = 0L,
+        adsFov = 68f,
+        baseSpreadDeg = 0.5f,
+        adsSpreadDeg = 0.5f,
+        pellets = 1,
+        recoilKickPitch = 0.0f,
+        isFullScope = false,
+        isMelee = true,
+        maxRange = 3.8f,
+        moveSpeedBonus = 1.25f
     );
 
     companion object {
+        val primaryOptions: List<FpsWeapon> = entries.filter { it.slot == FpsWeaponSlot.PRIMARY }
+        val secondaryOptions: List<FpsWeapon> = entries.filter { it.slot == FpsWeaponSlot.SECONDARY }
+        // Balanced Gun Game kill progression ladder ending on a Knife finish
+        val gunGameLadder: List<FpsWeapon> = listOf(SMG, RIFLE, SHOTGUN, SNIPER, PISTOL, KNIFE)
+
         fun fromId(id: Int): FpsWeapon = entries.firstOrNull { it.id == id } ?: RIFLE
+        fun fromKey(raw: String?): FpsWeapon =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) || it.shortName.equals(raw, ignoreCase = true) } ?: RIFLE
     }
 }
 
@@ -343,7 +522,7 @@ data class FpsPlayerState(
                     pitchDeg = parts[6].toFloat(),
                     hp = parts[7].toInt().coerceIn(0, 100),
                     alive = parts[8] == "1",
-                    weaponId = parts[9].toInt().coerceIn(0, 2),
+                    weaponId = parts[9].toInt().coerceIn(0, FpsWeapon.entries.lastIndex),
                     kills = parts[10].toInt().coerceAtLeast(0),
                     deaths = parts[11].toInt().coerceAtLeast(0),
                     lastShotMs = parts[12].toLong().coerceAtLeast(0L),
@@ -359,6 +538,7 @@ data class FpsRoomDoc(
     val hostUid: String = "",
     val teamSize: Int = 2,
     val status: String = "WAITING",
+    val gameMode: String = FpsGameMode.TDM.key,
     val botDifficulty: String = BotDifficulty.NORMAL.key,
     val alphaScore: Int = 0,
     val bravoScore: Int = 0,
@@ -376,6 +556,7 @@ data class FpsRoomDoc(
     val updatedAt: Timestamp? = null
 ) {
     fun matchSize(): FpsMatchSize = FpsMatchSize.fromTeamSize(teamSize)
+    fun resolvedGameMode(): FpsGameMode = FpsGameMode.fromKey(gameMode)
     fun resolvedDifficulty(): BotDifficulty = BotDifficulty.fromKey(botDifficulty)
     fun playerTeam(uid: String): FpsTeam = FpsTeam.fromKey(teamMap[uid])
     fun alphaMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.ALPHA }
@@ -405,6 +586,7 @@ data class ProjectedEnemyTag(
 )
 
 data class FpsHudState(
+    val gameMode: FpsGameMode = FpsGameMode.TDM,
     val localTeam: FpsTeam = FpsTeam.ALPHA,
     val hp: Int = 100,
     val alive: Boolean = true,
@@ -412,6 +594,10 @@ data class FpsHudState(
     val weapon: FpsWeapon = FpsWeapon.RIFLE,
     val ammoInMag: Int = 30,
     val grenadesLeft: Int = FPS_GRENADE_MAX,
+    val gunGameTier: Int = 0,
+    val gunGameMaxTier: Int = FpsWeapon.gunGameLadder.size,
+    val tierUpBannerText: String = "",
+    val tierUpBannerAlpha: Float = 0f,
     val isReloading: Boolean = false,
     val reloadProgress: Float = 0f,
     val isScoped: Boolean = false,
@@ -437,6 +623,9 @@ data class FpsHudState(
     val pickupBannerAlpha: Float = 0f,
     val muzzleFlashActive: Boolean = false,
     val fpsEstimate: Int = 60,
+    val pingMs: Int = -1,
+    val connectionState: FpsConnectionState = FpsConnectionState.LOCAL,
+    val reconnectAttempt: Int = 0,
     val killFeed: List<FpsKillFeedItem> = emptyList(),
     val projectedTags: List<ProjectedEnemyTag> = emptyList(),
     val localX: Float = 0f,
@@ -446,6 +635,8 @@ data class FpsHudState(
     val minimapPickups: List<FpsPickupState> = emptyList(),
     val matchFinished: Boolean = false,
     val winnerTeam: FpsTeam? = null,
+    val winnerUid: String? = null,
+    val winnerName: String = "",
     val scoreboard: List<FpsPlayerState> = emptyList()
 )
 

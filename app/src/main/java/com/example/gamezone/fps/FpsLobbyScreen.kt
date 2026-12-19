@@ -77,7 +77,7 @@ fun FpsLobbyScreen(
     currentUid: String,
     chatItemsState: UiState<List<ChatListItem>>,
     onInviteToChat: (roomId: String, memberUids: List<String>, fpsRoomId: String, teamSize: Int) -> Unit,
-    onMatchStarted: (roomId: String, teamSize: Int, botDifficultyKey: String) -> Unit,
+    onMatchStarted: (roomId: String, teamSize: Int, botDifficultyKey: String, gameModeKey: String) -> Unit,
     onMinimizeToChat: () -> Unit,
     onExitFully: () -> Unit
 ) {
@@ -96,6 +96,7 @@ fun FpsLobbyScreen(
     val teamSize = activeRoom?.teamSize ?: initialTeamSize.coerceIn(1, 4)
     val matchSize = FpsMatchSize.fromTeamSize(teamSize)
     val difficulty = activeRoom?.resolvedDifficulty() ?: BotDifficulty.NORMAL
+    val gameMode = activeRoom?.resolvedGameMode() ?: FpsGameMode.TDM
 
     // Keep room live in background with 15-min auto-expiry
     LaunchedEffect(roomId, activeRoom?.hostUid) {
@@ -111,7 +112,7 @@ fun FpsLobbyScreen(
     // Auto-launch 3D FPS arena when host starts the match
     LaunchedEffect(activeRoom?.status) {
         if (activeRoom?.status == "PLAYING") {
-            onMatchStarted(roomId, teamSize, difficulty.key)
+            onMatchStarted(roomId, teamSize, difficulty.key, gameMode.key)
         }
     }
 
@@ -223,6 +224,64 @@ fun FpsLobbyScreen(
                         modifier = Modifier.testTag("fps_lobby_copy_code")
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy room code", tint = Color(0xFF38BDF8))
+                    }
+                }
+            }
+
+            // Game Mode selector (Host picks TDM / FFA / Gun Game; guests see active mode)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF111C32),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("MODE", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    if (isHost) {
+                        FpsGameMode.entries.forEach { m ->
+                            val selected = gameMode == m
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        scope.launch { repo.updateGameMode(roomId, m) }
+                                    }
+                                    .testTag("fps_lobby_mode_${m.key.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = m.shortLabel,
+                                        color = if (selected) Color(0xFF0F172A) else Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF38BDF8).copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = gameMode.label.uppercase(),
+                                color = Color(0xFFBAE6FD),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
             }

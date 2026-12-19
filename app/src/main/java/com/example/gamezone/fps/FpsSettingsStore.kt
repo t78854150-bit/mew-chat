@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.fpsSettingsDataStore by preferencesDataStore(name = "strike_zone_fps_settings")
 
-// Persists player FPS control, graphics, layout, and haptic preferences using Jetpack DataStore
+// Persists player FPS settings and weapon/crosshair loadout using Jetpack DataStore
 class FpsSettingsStore(private val context: Context) {
     private object Keys {
         val LOOK_SENS = floatPreferencesKey("fps_look_sensitivity")
@@ -22,6 +22,10 @@ class FpsSettingsStore(private val context: Context) {
         val LEFT_HANDED = booleanPreferencesKey("fps_left_handed")
         val SHOW_FPS = booleanPreferencesKey("fps_show_fps")
         val VIBRATION = booleanPreferencesKey("fps_vibration_enabled")
+        // Loadout keys
+        val PRIMARY_WEAPON = stringPreferencesKey("fps_loadout_primary")
+        val SECONDARY_WEAPON = stringPreferencesKey("fps_loadout_secondary")
+        val CROSSHAIR_COLOR = stringPreferencesKey("fps_loadout_crosshair_color")
     }
 
     val settingsFlow: Flow<FpsSettings> = context.fpsSettingsDataStore.data.map { prefs ->
@@ -37,6 +41,18 @@ class FpsSettingsStore(private val context: Context) {
         )
     }
 
+    val loadoutFlow: Flow<FpsLoadout> = context.fpsSettingsDataStore.data.map { prefs ->
+        val rawPrimary = FpsWeapon.fromKey(prefs[Keys.PRIMARY_WEAPON])
+        val safePrimary = if (rawPrimary.slot == FpsWeaponSlot.PRIMARY) rawPrimary else FpsWeapon.RIFLE
+        val rawSecondary = FpsWeapon.fromKey(prefs[Keys.SECONDARY_WEAPON])
+        val safeSecondary = if (rawSecondary.slot == FpsWeaponSlot.SECONDARY) rawSecondary else FpsWeapon.PISTOL
+        FpsLoadout(
+            primaryWeapon = safePrimary,
+            secondaryWeapon = safeSecondary,
+            crosshairColor = FpsCrosshairColor.fromKey(prefs[Keys.CROSSHAIR_COLOR])
+        )
+    }
+
     suspend fun save(settings: FpsSettings) {
         context.fpsSettingsDataStore.edit { prefs ->
             prefs[Keys.LOOK_SENS] = settings.lookSensitivity.coerceIn(0.08f, 0.50f)
@@ -47,6 +63,14 @@ class FpsSettingsStore(private val context: Context) {
             prefs[Keys.LEFT_HANDED] = settings.leftHanded
             prefs[Keys.SHOW_FPS] = settings.showFps
             prefs[Keys.VIBRATION] = settings.vibrationEnabled
+        }
+    }
+
+    suspend fun saveLoadout(loadout: FpsLoadout) {
+        context.fpsSettingsDataStore.edit { prefs ->
+            prefs[Keys.PRIMARY_WEAPON] = loadout.primaryWeapon.name
+            prefs[Keys.SECONDARY_WEAPON] = loadout.secondaryWeapon.name
+            prefs[Keys.CROSSHAIR_COLOR] = loadout.crosshairColor.key
         }
     }
 }

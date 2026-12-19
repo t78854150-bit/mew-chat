@@ -357,7 +357,8 @@ object FpsMap {
         shooterUid: String,
         shooterTeam: FpsTeam,
         players: Collection<FpsPlayerState>,
-        maxRange: Float
+        maxRange: Float,
+        allowAllTargets: Boolean = false
     ): FpsRayHit {
         var bestDist = maxRange
         var hitPlayer: String? = null
@@ -381,7 +382,7 @@ object FpsMap {
         }
 
         for (p in players) {
-            if (!p.alive || p.uid == shooterUid || p.team == shooterTeam) continue
+            if (!p.alive || p.uid == shooterUid || (!allowAllTargets && p.team == shooterTeam)) continue
             val halfW = 0.42f
             val headBox = FpsBox(
                 p.x - 0.25f, p.y + 1.38f, p.z - 0.25f,
