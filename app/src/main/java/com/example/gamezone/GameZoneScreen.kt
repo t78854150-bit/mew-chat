@@ -65,6 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.gamezone.fps.FpsBackgroundSession
+import com.example.gamezone.fps.FpsMatchSize
+import com.example.gamezone.fps.FpsRepository
+import com.example.gamezone.fps.FpsTeam
+import com.example.gamezone.fps.VectorStrikeZoneIcon
 import kotlinx.coroutines.launch
 
 @Composable
@@ -76,6 +81,8 @@ fun GameZoneScreen(
     onToggleSound: () -> Unit,
     onStartLocalLudo: () -> Unit,
     onOpenOnlineLudo: (gameId: String, playerCount: Int) -> Unit,
+    onStartLocalFps: (teamSize: Int, team: FpsTeam) -> Unit,
+    onOpenFpsLobby: (roomId: String, teamSize: Int) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -95,6 +102,16 @@ fun GameZoneScreen(
     var joinCodeInput by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val fpsRepo = remember(context) { FpsRepository(context.applicationContext) }
+    var showFpsLocalDialog by remember { mutableStateOf(false) }
+    var showFpsCreateDialog by remember { mutableStateOf(false) }
+    var showFpsJoinDialog by remember { mutableStateOf(false) }
+    var selectedFpsSize by remember { mutableStateOf(FpsMatchSize.V2) }
+    var selectedFpsTeam by remember { mutableStateOf(FpsTeam.ALPHA) }
+    var fpsJoinCode by remember { mutableStateOf("") }
+    var fpsBusy by remember { mutableStateOf(false) }
+    var fpsError by remember { mutableStateOf<String?>(null) }
 
     val bgBrush = Brush.verticalGradient(
         listOf(Color(0xFF0A041A), Color(0xFF1A0D42), Color(0xFF0D1429))
@@ -325,6 +342,140 @@ fun GameZoneScreen(
                     }
                 }
 
+                // Hero Strike Zone 3D FPS Card (16:9 Landscape Standoff 2 / CS Style)
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .shadow(18.dp, RoundedCornerShape(26.dp), ambientColor = Color(0xFFD97706), spotColor = Color(0xFFD97706))
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF0F172A), Color(0xFF1E3A5F), Color(0xFF451A03))
+                                )
+                            )
+                            .border(
+                                1.5.dp,
+                                Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFF38BDF8))),
+                                RoundedCornerShape(26.dp)
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                VectorStrikeZoneIcon(
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .shadow(10.dp, RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(16.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF38BDF8).copy(alpha = 0.22f)
+                                    ) {
+                                        Text(
+                                            text = "3D FPS • 16:9 LANDSCAPE",
+                                            color = Color(0xFFBAE6FD),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Strike Zone 3D",
+                                        color = Color.White,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = "Huge 96m Sandstone Map • Rifle, Shotgun & Scope Sniper • 1v1 to 4v4",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    fpsError = null
+                                    showFpsLocalDialog = true
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                                contentPadding = PaddingValues(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color(0xFFF59E0B), Color(0xFFEA580C))
+                                        )
+                                    )
+                                    .testTag("game_zone_fps_quick_play")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.SmartToy, contentDescription = null, tint = Color.White)
+                                    Text("Quick Play vs Bots (1v1–4v4)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    fpsError = null
+                                    showFpsCreateDialog = true
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                                contentPadding = PaddingValues(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color(0xFF0284C7), Color(0xFF2563EB))
+                                        )
+                                    )
+                                    .testTag("game_zone_fps_create_room")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.GroupAdd, contentDescription = null, tint = Color.White)
+                                    Text("Create Squad Room (1v1 / 2v2 / 3v3 / 4v4)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    fpsError = null
+                                    showFpsJoinDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8)),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("game_zone_fps_join_code")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Join Squad Room Code", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 // Upcoming Games Section
                 item {
                     Text(
@@ -534,6 +685,229 @@ fun GameZoneScreen(
                     modifier = Modifier.height(48.dp)
                 ) {
                     Text("Cancel", color = Color(0xFFC4B5FD))
+                }
+            }
+        )
+    }
+
+    // Strike Zone 3D: Quick Play vs Bots Dialog (1v1..4v4 + Side Selection)
+    if (showFpsLocalDialog) {
+        AlertDialog(
+            onDismissRequest = { showFpsLocalDialog = false },
+            containerColor = Color(0xFF111C32),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Strike Zone 3D • Quick Match", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Match Size:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsMatchSize.entries.forEach { sz ->
+                            val sel = selectedFpsSize == sz
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFFF59E0B) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsSize = sz }
+                                    .testTag("fps_local_size_${sz.teamSize}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(sz.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    Text("Choose Your Team:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FpsTeam.entries.forEach { t ->
+                            val sel = selectedFpsTeam == t
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) t.color else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsTeam = t }
+                                    .testTag("fps_local_team_${t.shortLabel.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(t.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showFpsLocalDialog = false
+                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
+                    modifier = Modifier.height(48.dp).testTag("fps_local_start_confirm")
+                ) {
+                    Text("Deploy 3D", fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFpsLocalDialog = false }, modifier = Modifier.height(48.dp)) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    // Strike Zone 3D: Create Online Squad Room Dialog (1v1 / 2v2 / 3v3 / 4v4)
+    if (showFpsCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!fpsBusy) showFpsCreateDialog = false },
+            containerColor = Color(0xFF111C32),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Create 3D Squad Room", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Select format (you can assign any player to Blue CT or Amber T in the lobby):")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsMatchSize.entries.forEach { sz ->
+                            val sel = selectedFpsSize == sz
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsSize = sz }
+                                    .testTag("fps_create_size_${sz.teamSize}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(sz.label, color = if (sel) Color(0xFF0F172A) else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Tip: Tap × inside the lobby to keep the room running in the background while chatting. Auto-closes in 15 min if nobody joins.",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp
+                    )
+                    if (!fpsError.isNullOrBlank()) {
+                        Text(fpsError.orEmpty(), color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !fpsBusy,
+                    onClick = {
+                        fpsBusy = true
+                        fpsError = null
+                        scope.launch {
+                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize)
+                                .onSuccess { created ->
+                                    FpsBackgroundSession.startWatching(
+                                        appContext = context.applicationContext,
+                                        roomId = created.roomId,
+                                        teamSize = created.teamSize,
+                                        localUid = currentUid,
+                                        hostUid = currentUid
+                                    )
+                                    fpsBusy = false
+                                    showFpsCreateDialog = false
+                                    onOpenFpsLobby(created.roomId, created.teamSize)
+                                }
+                                .onFailure { err ->
+                                    fpsBusy = false
+                                    fpsError = err.localizedMessage ?: "Couldn't create room"
+                                }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF0F172A)),
+                    modifier = Modifier.height(48.dp).testTag("fps_create_room_confirm")
+                ) {
+                    if (fpsBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color(0xFF0F172A), strokeWidth = 2.dp)
+                    } else {
+                        Text("Create Lobby", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !fpsBusy, onClick = { showFpsCreateDialog = false }, modifier = Modifier.height(48.dp)) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+
+    // Strike Zone 3D: Join Room by Code Dialog
+    if (showFpsJoinDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!fpsBusy) showFpsJoinDialog = false },
+            containerColor = Color(0xFF111C32),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFE2E8F0),
+            title = { Text("Join Strike Zone Room", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = fpsJoinCode,
+                        onValueChange = { fpsJoinCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(10) },
+                        label = { Text("Squad Room Code", color = Color(0xFF38BDF8)) },
+                        placeholder = { Text("e.g. ZX94KP", color = Color(0xFF64748B)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = Color(0xFF334155)
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("fps_join_code_input")
+                    )
+                    if (!fpsError.isNullOrBlank()) {
+                        Text(fpsError.orEmpty(), color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = fpsJoinCode.length >= 4 && !fpsBusy,
+                    onClick = {
+                        fpsBusy = true
+                        fpsError = null
+                        val code = fpsJoinCode.trim()
+                        scope.launch {
+                            fpsRepo.joinRoom(code, currentUid, currentName, currentAvatarBase64)
+                                .onSuccess { joined ->
+                                    fpsBusy = false
+                                    showFpsJoinDialog = false
+                                    onOpenFpsLobby(joined.roomId, joined.teamSize)
+                                }
+                                .onFailure { err ->
+                                    fpsBusy = false
+                                    fpsError = err.localizedMessage ?: "Room not found"
+                                }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
+                    modifier = Modifier.height(48.dp).testTag("fps_join_room_confirm")
+                ) {
+                    if (fpsBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color(0xFF0F172A), strokeWidth = 2.dp)
+                    } else {
+                        Text("Join Lobby", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !fpsBusy, onClick = { showFpsJoinDialog = false }, modifier = Modifier.height(48.dp)) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
                 }
             }
         )

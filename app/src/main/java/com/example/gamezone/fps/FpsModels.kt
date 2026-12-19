@@ -1,0 +1,289 @@
+package com.example.gamezone.fps
+
+import androidx.compose.ui.graphics.Color
+import com.google.firebase.Timestamp
+
+const val FPS_ROOM_AUTO_EXPIRE_MS = 15L * 60L * 1000L
+
+enum class FpsTeam(val key: String, val label: String, val shortLabel: String, val colorHex: Long) {
+    ALPHA("ALPHA", "Blue Squad (CT)", "CT", 0xFF38BDF8),
+    BRAVO("BRAVO", "Amber Squad (T)", "T", 0xFFF59E0B);
+
+    val color: Color get() = Color(colorHex)
+    fun opposite(): FpsTeam = if (this == ALPHA) BRAVO else ALPHA
+
+    companion object {
+        fun fromKey(raw: String?): FpsTeam =
+            if (raw?.uppercase() == "BRAVO" || raw?.uppercase() == "T") BRAVO else ALPHA
+    }
+}
+
+enum class FpsMatchSize(
+    val teamSize: Int,
+    val label: String,
+    val totalSlots: Int,
+    val targetKills: Int
+) {
+    V1(1, "1v1", 2, 8),
+    V2(2, "2v2", 4, 14),
+    V3(3, "3v3", 6, 20),
+    V4(4, "4v4", 8, 25);
+
+    companion object {
+        fun fromTeamSize(size: Int): FpsMatchSize =
+            entries.firstOrNull { it.teamSize == size } ?: V2
+    }
+}
+
+enum class FpsWeapon(
+    val id: Int,
+    val label: String,
+    val shortName: String,
+    val damage: Int,
+    val headshotMultiplier: Float,
+    val fireIntervalMs: Long,
+    val magSize: Int,
+    val reloadMs: Long,
+    val adsFov: Float,
+    val baseSpreadDeg: Float,
+    val adsSpreadDeg: Float,
+    val pellets: Int,
+    val recoilKickPitch: Float,
+    val isFullScope: Boolean,
+    val maxRange: Float
+) {
+    RIFLE(
+        id = 0,
+        label = "AKR-12 Rifle",
+        shortName = "RIFLE",
+        damage = 28,
+        headshotMultiplier = 1.9f,
+        fireIntervalMs = 115L,
+        magSize = 30,
+        reloadMs = 1350L,
+        adsFov = 46f,
+        baseSpreadDeg = 1.4f,
+        adsSpreadDeg = 0.25f,
+        pellets = 1,
+        recoilKickPitch = 1.15f,
+        isFullScope = false,
+        maxRange = 110f
+    ),
+    SHOTGUN(
+        id = 1,
+        label = "M870 Tactical",
+        shortName = "SHOTGUN",
+        damage = 19,
+        headshotMultiplier = 1.6f,
+        fireIntervalMs = 680L,
+        magSize = 8,
+        reloadMs = 1750L,
+        adsFov = 54f,
+        baseSpreadDeg = 5.4f,
+        adsSpreadDeg = 3.2f,
+        pellets = 6,
+        recoilKickPitch = 4.2f,
+        isFullScope = false,
+        maxRange = 36f
+    ),
+    SNIPER(
+        id = 2,
+        label = "AWM Sniper",
+        shortName = "SNIPER",
+        damage = 96,
+        headshotMultiplier = 2.0f,
+        fireIntervalMs = 1180L,
+        magSize = 5,
+        reloadMs = 2000L,
+        adsFov = 21f,
+        baseSpreadDeg = 5.5f,
+        adsSpreadDeg = 0.05f,
+        pellets = 1,
+        recoilKickPitch = 5.8f,
+        isFullScope = true,
+        maxRange = 160f
+    );
+
+    companion object {
+        fun fromId(id: Int): FpsWeapon = entries.firstOrNull { it.id == id } ?: RIFLE
+    }
+}
+
+data class FpsPlayerState(
+    val uid: String,
+    val name: String,
+    val team: FpsTeam,
+    val isBot: Boolean = false,
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val z: Float = 0f,
+    val yawDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
+    val hp: Int = 100,
+    val alive: Boolean = true,
+    val weaponId: Int = 0,
+    val kills: Int = 0,
+    val deaths: Int = 0,
+    val lastShotMs: Long = 0L,
+    val walkPhase: Float = 0f,
+    val respawnTimerSec: Float = 0f,
+    val hitFlash: Float = 0f,
+    val crouchAmount: Float = 0f
+) {
+    /** Compact network packet for Firestore per-player sync. */
+    fun encodePacket(): String {
+        val safeName = name.replace("|", "").replace(",", "").take(18)
+        return listOf(
+            safeName,
+            team.key,
+            "%.2f".format(java.util.Locale.US, x),
+            "%.2f".format(java.util.Locale.US, y),
+            "%.2f".format(java.util.Locale.US, z),
+            "%.1f".format(java.util.Locale.US, yawDeg),
+            "%.1f".format(java.util.Locale.US, pitchDeg),
+            hp.coerceIn(0, 100).toString(),
+            if (alive) "1" else "0",
+            weaponId.toString(),
+            kills.toString(),
+            deaths.toString(),
+            lastShotMs.toString(),
+            if (isBot) "1" else "0"
+        ).joinToString(",")
+    }
+
+    companion object {
+        fun decodePacket(uid: String, raw: String): FpsPlayerState? {
+            val parts = raw.split(",")
+            if (parts.size < 13) return null
+            return runCatching {
+                FpsPlayerState(
+                    uid = uid,
+                    name = parts[0].ifBlank { "Player" },
+                    team = FpsTeam.fromKey(parts[1]),
+                    x = parts[2].toFloat(),
+                    y = parts[3].toFloat(),
+                    z = parts[4].toFloat(),
+                    yawDeg = parts[5].toFloat(),
+                    pitchDeg = parts[6].toFloat(),
+                    hp = parts[7].toInt().coerceIn(0, 100),
+                    alive = parts[8] == "1",
+                    weaponId = parts[9].toInt().coerceIn(0, 2),
+                    kills = parts[10].toInt().coerceAtLeast(0),
+                    deaths = parts[11].toInt().coerceAtLeast(0),
+                    lastShotMs = parts[12].toLong().coerceAtLeast(0L),
+                    isBot = parts.getOrNull(13) == "1"
+                )
+            }.getOrNull()
+        }
+    }
+}
+
+data class FpsRoomDoc(
+    val roomId: String = "",
+    val hostUid: String = "",
+    val teamSize: Int = 2,
+    val status: String = "WAITING",
+    val alphaScore: Int = 0,
+    val bravoScore: Int = 0,
+    val targetKills: Int = 14,
+    val memberUids: List<String> = emptyList(),
+    val teamMap: Map<String, String> = emptyMap(),
+    val nameMap: Map<String, String> = emptyMap(),
+    val avatarMap: Map<String, String> = emptyMap(),
+    val players: Map<String, String> = emptyMap(),
+    val lastKillEvent: String = "",
+    val winnerTeam: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    fun matchSize(): FpsMatchSize = FpsMatchSize.fromTeamSize(teamSize)
+
+    fun playerTeam(uid: String): FpsTeam = FpsTeam.fromKey(teamMap[uid])
+
+    fun alphaMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.ALPHA }
+    fun bravoMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.BRAVO }
+}
+
+data class FpsKillFeedItem(
+    val id: Long,
+    val killerName: String,
+    val killerTeam: FpsTeam,
+    val victimName: String,
+    val victimTeam: FpsTeam,
+    val weaponName: String,
+    val headshot: Boolean,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class ProjectedEnemyTag(
+    val uid: String,
+    val name: String,
+    val team: FpsTeam,
+    val hp: Int,
+    val screenX: Float, // normalized 0..1
+    val screenY: Float, // normalized 0..1
+    val distance: Float,
+    val isEnemy: Boolean
+)
+
+data class FpsHudState(
+    val localTeam: FpsTeam = FpsTeam.ALPHA,
+    val hp: Int = 100,
+    val alive: Boolean = true,
+    val respawnSec: Int = 0,
+    val weapon: FpsWeapon = FpsWeapon.RIFLE,
+    val ammoInMag: Int = 30,
+    val isReloading: Boolean = false,
+    val reloadProgress: Float = 0f,
+    val isScoped: Boolean = false,
+    val isCrouching: Boolean = false,
+    val alphaScore: Int = 0,
+    val bravoScore: Int = 0,
+    val targetKills: Int = 14,
+    val timeLeftSec: Int = 180,
+    val myKills: Int = 0,
+    val myDeaths: Int = 0,
+    val hitMarkerAlpha: Float = 0f,
+    val hitMarkerHeadshot: Boolean = false,
+    val damageFlashAlpha: Float = 0f,
+    val muzzleFlashActive: Boolean = false,
+    val killFeed: List<FpsKillFeedItem> = emptyList(),
+    val projectedTags: List<ProjectedEnemyTag> = emptyList(),
+    val localX: Float = 0f,
+    val localZ: Float = 0f,
+    val localYawDeg: Float = 0f,
+    val minimapPlayers: List<FpsPlayerState> = emptyList(),
+    val matchFinished: Boolean = false,
+    val winnerTeam: FpsTeam? = null,
+    val scoreboard: List<FpsPlayerState> = emptyList()
+)
+
+data class FpsInvitePayload(
+    val roomId: String,
+    val hostName: String,
+    val teamSize: Int
+)
+
+object FpsInviteCodec {
+    private const val PREFIX = "[MEW_FPS_INVITE|"
+
+    fun encode(roomId: String, hostName: String, teamSize: Int): String {
+        val cleanHost = hostName.replace("|", " ").replace("]", " ").trim().take(24).ifBlank { "Friend" }
+        val cleanId = roomId.uppercase().filter { it.isLetterOrDigit() }.take(12)
+        val size = teamSize.coerceIn(1, 4)
+        return "${PREFIX}${cleanId}|${size}|${cleanHost}]"
+    }
+
+    fun parse(rawText: String?): FpsInvitePayload? {
+        val txt = rawText?.trim().orEmpty()
+        if (!txt.startsWith(PREFIX) || !txt.endsWith("]")) return null
+        val inner = txt.removePrefix(PREFIX).removeSuffix("]")
+        val parts = inner.split("|")
+        if (parts.size < 3) return null
+        val roomId = parts[0].trim().uppercase()
+        val size = parts[1].toIntOrNull()?.coerceIn(1, 4) ?: return null
+        val host = parts.subList(2, parts.size).joinToString("|").trim().ifBlank { "Friend" }
+        if (roomId.length < 4) return null
+        return FpsInvitePayload(roomId = roomId, hostName = host, teamSize = size)
+    }
+}

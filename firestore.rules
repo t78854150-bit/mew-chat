@@ -723,5 +723,44 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(gameId) &&
         existing().hostUid == request.auth.uid;
     }
+
+    match /fpsRooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() && isValidId(roomId) &&
+        incoming().roomId == roomId &&
+        incoming().hostUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().teamSize in [1, 2, 3, 4] &&
+        incoming().status == 'WAITING' &&
+        incoming().alphaScore == 0 &&
+        incoming().bravoScore == 0 &&
+        incoming().targetKills >= 5 && incoming().targetKills <= 40 &&
+        incoming().memberUids is list && incoming().memberUids.size() == 1 &&
+        incoming().players is map && incoming().players.size() == 1 &&
+        incoming().teamMap is map && incoming().teamMap.size() == 1 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() && isValidId(roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().teamSize == existing().teamSize &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().status in ['WAITING', 'PLAYING', 'FINISHED'] &&
+        incoming().alphaScore is int && incoming().alphaScore >= 0 && incoming().alphaScore <= 100 &&
+        incoming().bravoScore is int && incoming().bravoScore >= 0 && incoming().bravoScore <= 100 &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        (
+          request.auth.uid in existing().memberUids ||
+          (existing().status == 'WAITING' &&
+            incoming().memberUids.size() <= (existing().teamSize * 2) &&
+            request.auth.uid in incoming().memberUids)
+        );
+
+      allow delete: if isSignedIn() && isValidId(roomId) &&
+        existing().hostUid == request.auth.uid;
+    }
   }
 }

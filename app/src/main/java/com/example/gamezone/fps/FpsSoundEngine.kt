@@ -1,0 +1,221 @@
+package com.example.gamezone.fps
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * Low-latency procedural PCM sound synthesizer for Strike Zone 3D FPS.
+ * All sounds are punchy, under 1 second, and balanced for comfortable mobile volume.
+ */
+class FpsSoundEngine {
+    private val sampleRate = 22_050
+    private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var soundEnabled: Boolean = true
+
+    private val riflePcm by lazy { synthRifleShot() }
+    private val shotgunPcm by lazy { synthShotgunBoom() }
+    private val sniperPcm by lazy { synthSniperCrack() }
+    private val reloadPcm by lazy { synthReloadClick() }
+    private val hitMarkerPcm by lazy { synthHitMarker() }
+    private val headshotPcm by lazy { synthHeadshotDing() }
+    private val killPcm by lazy { synthKillChime() }
+    private val footstepPcm by lazy { synthFootstep() }
+    private val victoryPcm by lazy { synthVictoryFanfare() }
+
+    fun unlock() {
+        executor.execute {
+            runCatching { playNow(ShortArray(256)) }
+        }
+    }
+
+    fun playWeaponShot(weapon: FpsWeapon) {
+        when (weapon) {
+            FpsWeapon.RIFLE -> playAsync(riflePcm)
+            FpsWeapon.SHOTGUN -> playAsync(shotgunPcm)
+            FpsWeapon.SNIPER -> playAsync(sniperPcm)
+        }
+    }
+
+    fun playReload() = playAsync(reloadPcm)
+    fun playHitMarker(headshot: Boolean) = playAsync(if (headshot) headshotPcm else hitMarkerPcm)
+    fun playKill() = playAsync(killPcm)
+    fun playFootstep() = playAsync(footstepPcm)
+    fun playVictory() = playAsync(victoryPcm)
+
+    fun release() {
+        runCatching { executor.shutdownNow() }
+    }
+
+    private fun playAsync(pcm: ShortArray) {
+        if (!soundEnabled) return
+        executor.execute { runCatching { playNow(pcm) } }
+    }
+
+    private fun playNow(samples: ShortArray) {
+        val bytes = samples.size * 2
+        val minBytes = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(bytes)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBytes)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+
+        try {
+            track.write(samples, 0, samples.size)
+            track.play()
+            val ms = ((samples.size * 1000L) / sampleRate) + 30L
+            Thread.sleep(ms.coerceAtMost(950L))
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    private fun synthRifleShot(): ShortArray {
+        val n = (sampleRate * 0.14f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(11)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val noiseEnv = exp(-t * 38.0)
+            val thump = sin(2.0 * PI * (180.0 - 110.0 * (t / 0.14)) * t) * exp(-t * 32.0)
+            val crack = (rng.nextDouble() * 2.0 - 1.0) * noiseEnv
+            out[i] = clamp((crack * 0.65 + thump * 0.55) * 0.36)
+        }
+        return out
+    }
+
+    private fun synthShotgunBoom(): ShortArray {
+        val n = (sampleRate * 0.28f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(22)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val noiseEnv = exp(-t * 16.0)
+            val bass = sin(2.0 * PI * (115.0 - 65.0 * (t / 0.28)) * t) * exp(-t * 14.0)
+            val blast = (rng.nextDouble() * 2.0 - 1.0) * noiseEnv
+            out[i] = clamp((blast * 0.72 + bass * 0.68) * 0.40)
+        }
+        return out
+    }
+
+    private fun synthSniperCrack(): ShortArray {
+        val n = (sampleRate * 0.34f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(33)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val snap = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 24.0)
+            val echo = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 8.5) * 0.35
+            val punch = sin(2.0 * PI * (150.0 - 95.0 * (t / 0.34)) * t) * exp(-t * 19.0)
+            out[i] = clamp((snap * 0.72 + punch * 0.62 + echo) * 0.42)
+        }
+        return out
+    }
+
+    private fun synthReloadClick(): ShortArray {
+        val n = (sampleRate * 0.24f).toInt()
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            var s = 0.0
+            listOf(0.0f to 1120.0, 0.12f to 1480.0).forEach { (start, freq) ->
+                val dt = t - start
+                if (dt >= 0f && dt < 0.07f) {
+                    s += sin(2.0 * PI * freq * dt) * exp(-dt * 85.0)
+                }
+            }
+            out[i] = clamp(s * 0.24)
+        }
+        return out
+    }
+
+    private fun synthHitMarker(): ShortArray {
+        val n = (sampleRate * 0.055f).toInt()
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val s = sin(2.0 * PI * 1950.0 * t) * exp(-t * 95.0)
+            out[i] = clamp(s * 0.26)
+        }
+        return out
+    }
+
+    private fun synthHeadshotDing(): ShortArray {
+        val n = (sampleRate * 0.18f).toInt()
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val s = (sin(2.0 * PI * 1680.0 * t) + 0.5 * sin(2.0 * PI * 2520.0 * t)) * exp(-t * 28.0)
+            out[i] = clamp(s * 0.30)
+        }
+        return out
+    }
+
+    private fun synthKillChime(): ShortArray {
+        val notes = listOf(659.25 to 0.0f, 987.77 to 0.09f)
+        return synthChime(notes, 0.26f, 0.28)
+    }
+
+    private fun synthFootstep(): ShortArray {
+        val n = (sampleRate * 0.06f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(44)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val s = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 72.0)
+            out[i] = clamp(s * 0.12)
+        }
+        return out
+    }
+
+    private fun synthVictoryFanfare(): ShortArray {
+        val notes = listOf(523.25 to 0f, 659.25 to 0.12f, 783.99 to 0.24f, 1046.5 to 0.38f)
+        return synthChime(notes, 0.80f, 0.32)
+    }
+
+    private fun synthChime(notes: List<Pair<Double, Float>>, totalSec: Float, vol: Double): ShortArray {
+        val n = (sampleRate * totalSec).toInt()
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            var mix = 0.0
+            for ((f, start) in notes) {
+                val dt = t - start
+                if (dt >= 0f) {
+                    mix += sin(2.0 * PI * f * dt) * exp(-dt * 11.0) * (1.0 - exp(-dt * 240.0))
+                }
+            }
+            out[i] = clamp(mix * vol)
+        }
+        return out
+    }
+
+    private fun clamp(v: Double): Short =
+        (v.coerceIn(-0.98, 0.98) * Short.MAX_VALUE).toInt().toShort()
+}

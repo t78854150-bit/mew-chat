@@ -151,7 +151,8 @@ fun ChatScreen(
     onJoinCall: (CallSession) -> Unit = {},
     onStartCall: (partnerUid: String, partnerName: String, partnerAvatarBase64: String, callType: CallType) -> Unit,
     onStartGroupCall: (groupName: String, groupAvatarBase64: String, memberUids: List<String>, callType: CallType) -> Unit = { _, _, _, _ -> },
-    onJoinLudo: (gameId: String, playerCount: Int) -> Unit = { _, _ -> }
+    onJoinLudo: (gameId: String, playerCount: Int) -> Unit = { _, _ -> },
+    onJoinFps: (roomId: String, teamSize: Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -974,7 +975,8 @@ fun ChatScreen(
                                             onTranscribeAudio = { viewModel.transcribeVoiceMessage(msg) },
                                             onVotePoll = { idx, allowMulti -> viewModel.voteInPoll(msg, idx, allowMulti) },
                                             onClosePoll = { viewModel.closePoll(msg) },
-                                            onJoinLudo = onJoinLudo
+                                            onJoinLudo = onJoinLudo,
+                                            onJoinFps = onJoinFps
                                         )
                                     }
 

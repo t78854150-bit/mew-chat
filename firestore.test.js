@@ -614,3 +614,69 @@ test("Multi-party group call signaling: ringing, late joiners, leave without ter
     updatedAt: ts(),
   }));
 });
+
+test("Strike Zone 3D /fpsRooms allows 1v1-4v4 creation, join, host team swap, and host-only delete", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+  const roomId = "ZX94KP";
+
+  const roomPayload = {
+    roomId,
+    hostUid: ALICE,
+    teamSize: 2,
+    status: "WAITING",
+    alphaScore: 0,
+    bravoScore: 0,
+    targetKills: 14,
+    memberUids: [ALICE],
+    teamMap: { [ALICE]: "ALPHA" },
+    nameMap: { [ALICE]: "Alice" },
+    avatarMap: { [ALICE]: "" },
+    players: { [ALICE]: "Alice,ALPHA,-38.00,0.00,36.00,45.0,0.0,100,1,0,0,0,0,0" },
+    lastKillEvent: "",
+    winnerTeam: "",
+    createdAt: ts(),
+    updatedAt: ts(),
+  };
+
+  // Unauthenticated cannot read or create
+  await assertFails(unauthDb.collection("fpsRooms").doc(roomId).get());
+  await assertFails(unauthDb.collection("fpsRooms").doc(roomId).set(roomPayload));
+
+  // Alice creates valid 2v2 room
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).set(roomPayload));
+
+  // Bob joins WAITING room
+  await assertSucceeds(bobDb.collection("fpsRooms").doc(roomId).update({
+    memberUids: [ALICE, BOB],
+    [`teamMap.${BOB}`]: "BRAVO",
+    [`nameMap.${BOB}`]: "Bob",
+    [`avatarMap.${BOB}`]: "",
+    [`players.${BOB}`]: "Bob,BRAVO,38.00,0.00,-36.00,225.0,0.0,100,1,0,0,0,0,0",
+    updatedAt: ts(),
+  }));
+
+  // Host Alice swaps Bob to ALPHA team
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).update({
+    [`teamMap.${BOB}`]: "ALPHA",
+    [`players.${BOB}`]: "Bob,ALPHA,-34.00,0.00,39.00,40.0,0.0,100,1,0,0,0,0,0",
+    updatedAt: ts(),
+  }));
+
+  // Host starts match
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).update({
+    status: "PLAYING",
+    updatedAt: ts(),
+  }));
+
+  // Intruder Eve cannot join or delete once PLAYING
+  await assertFails(eveDb.collection("fpsRooms").doc(roomId).update({
+    memberUids: [ALICE, BOB, EVE],
+    updatedAt: ts(),
+  }));
+  await assertFails(bobDb.collection("fpsRooms").doc(roomId).delete());
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).delete());
+});
+
