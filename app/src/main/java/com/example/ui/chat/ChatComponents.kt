@@ -59,7 +59,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Poll
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
@@ -114,8 +113,9 @@ import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.PollData
 import com.example.data.RoomMember
-import com.example.data.WorldInviteCodec
-import com.example.data.WorldInvitePayload
+import com.example.gamezone.LudoInviteCodec
+import com.example.gamezone.LudoInvitePayload
+import com.example.gamezone.VectorMiniLudoBoardBadge
 import com.example.media.LinkPreviewData
 import com.example.media.LinkUtils
 import com.example.media.MediaUtils
@@ -877,7 +877,7 @@ fun MessageBubbleRow(
     onTranscribeAudio: () -> Unit,
     onVotePoll: (Int, Boolean) -> Unit = { _, _ -> },
     onClosePoll: () -> Unit = {},
-    onJoinWorld: (String) -> Unit = {}
+    onJoinLudo: (String, Int) -> Unit = { _, _ -> }
 ) {
     if (!message.deleted && message.resolvedType() == MessageType.SYSTEM) {
         SystemEventPill(message.text)
@@ -908,9 +908,9 @@ fun MessageBubbleRow(
             LinkUtils.extractFirstUrl(message.text)
         } else null
     }
-    val worldInvite = remember(message.text, message.type, message.deleted) {
+    val ludoInvite = remember(message.text, message.type, message.deleted) {
         if (message.resolvedType() == MessageType.TEXT && !message.deleted) {
-            WorldInviteCodec.parse(message.text)
+            LudoInviteCodec.parse(message.text)
         } else null
     }
 
@@ -1397,14 +1397,14 @@ fun MessageBubbleRow(
                             }
 
                             MessageType.TEXT -> {
-                                if (worldInvite != null) {
-                                    WorldInviteMessageCard(
-                                        invite = worldInvite,
+                                if (ludoInvite != null) {
+                                    LudoInviteMessageCard(
+                                        invite = ludoInvite,
                                         isMine = isMine,
                                         messageId = message.id,
                                         primaryTextColor = primaryTextColor,
                                         mutedTextColor = mutedTextColor,
-                                        onJoin = { onJoinWorld(worldInvite.worldId) }
+                                        onJoin = { onJoinLudo(ludoInvite.gameId, ludoInvite.playerCount) }
                                     )
                                 } else {
                                     if (linkPreview != null) {
@@ -1562,8 +1562,8 @@ fun MessageBubbleRow(
 }
 
 @Composable
-private fun WorldInviteMessageCard(
-    invite: WorldInvitePayload,
+private fun LudoInviteMessageCard(
+    invite: LudoInvitePayload,
     isMine: Boolean,
     messageId: String,
     primaryTextColor: Color,
@@ -1574,10 +1574,10 @@ private fun WorldInviteMessageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.Black.copy(alpha = if (isMine) 0.24f else 0.07f))
+            .background(Color.Black.copy(alpha = if (isMine) 0.26f else 0.08f))
             .border(
                 1.dp,
-                if (isMine) Color.White.copy(alpha = 0.28f) else Color(0xFF7C3AED).copy(alpha = 0.35f),
+                if (isMine) Color(0xFFFDE047).copy(alpha = 0.55f) else Color(0xFF7C3AED).copy(alpha = 0.45f),
                 RoundedCornerShape(14.dp)
             )
             .padding(10.dp),
@@ -1585,31 +1585,22 @@ private fun WorldInviteMessageCard(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box(
+            VectorMiniLudoBoardBadge(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF7C3AED)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Public,
-                    contentDescription = "Mew World 3D Invite",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = invite.worldTitle,
+                    text = "Ludo Royal • ${invite.playerCount} Players",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = primaryTextColor
                 )
                 Text(
-                    text = "${invite.inviterName} invited you • Night Park, Ludo & Tic-Tac-Toe",
+                    text = "${invite.hostName} invited you • Code: ${invite.gameId}",
                     style = MaterialTheme.typography.labelSmall,
                     color = mutedTextColor
                 )
@@ -1619,15 +1610,15 @@ private fun WorldInviteMessageCard(
             onClick = onJoin,
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
-                containerColor = if (isMine) Color.White else Color(0xFF7C3AED),
-                contentColor = if (isMine) Color(0xFF5B21B6) else Color.White
+                containerColor = if (isMine) Color(0xFFFDE047) else Color(0xFF7C3AED),
+                contentColor = if (isMine) Color(0xFF0F172A) else Color.White
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .testTag("join_world_invite_$messageId")
+                .testTag("join_ludo_invite_$messageId")
         ) {
-            Text("Join Mew World 3D", fontWeight = FontWeight.Bold)
+            Text("Join Ludo Match", fontWeight = FontWeight.ExtraBold)
         }
     }
 }

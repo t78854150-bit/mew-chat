@@ -332,9 +332,6 @@ class ChatRepository(
                 return Result.success(offlineAcc)
             }
 
-            val localAvatarCfg = runCatching { localPrefs.getAvatarConfigJson() }.getOrDefault("")
-            val resolvedAvatarCfg = existingAcc?.avatarConfigJson?.takeIf { it.isNotBlank() } ?: localAvatarCfg
-
             if (existingAcc == null || existingSnap == null || !existingSnap.exists()) {
                 userRef.set(
                     mapOf(
@@ -343,7 +340,6 @@ class ChatRepository(
                         "phoneNumber" to resolvedPhone,
                         "phoneKey" to resolvedPhoneKey,
                         "avatarBase64" to avatarB64,
-                        "avatarConfigJson" to resolvedAvatarCfg.take(2048),
                         "e2eePublicKey" to identity.publicKeyB64.take(512),
                         "encryptedPrivateKey" to wrappedBackup,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -415,7 +411,6 @@ class ChatRepository(
                     phoneNumber = resolvedPhone,
                     phoneKey = resolvedPhoneKey,
                     avatarBase64 = avatarB64,
-                    avatarConfigJson = resolvedAvatarCfg,
                     e2eePublicKey = identity.publicKeyB64,
                     encryptedPrivateKey = wrappedBackup
                 )
@@ -1066,37 +1061,6 @@ class ChatRepository(
                 }
             }
 
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateWorldAvatarConfig(configJson: String): Result<Unit> {
-        val clean = configJson.trim().take(2048)
-        runCatching { prefsRepo?.setAvatarConfigJson(clean) }
-        val uid = auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            return Result.success(Unit)
-        }
-        val path = "users/$uid"
-        val ctx = appContext
-        if (ctx != null && !NetworkMonitor.isOnlineNow(ctx)) {
-            return Result.success(Unit)
-        }
-        return try {
-            withTimeoutOrNull(4_500L) {
-                db.collection("users").document(uid)
-                    .update(
-                        mapOf(
-                            "avatarConfigJson" to clean,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Done
-import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -77,8 +76,7 @@ import com.example.ui.theme.str
 @Composable
 fun OwnProfileScreen(
     viewModel: ChatsListViewModel,
-    onBack: () -> Unit,
-    onOpenAvatarStudio: () -> Unit = {}
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val userAccount by viewModel.userAccountFlow.collectAsStateWithLifecycle()
@@ -238,45 +236,6 @@ fun OwnProfileScreen(
                             color = accent,
                             fontWeight = FontWeight.SemiBold
                         )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = str("3D World Character", "৩ডি ওয়ার্ল্ড ক্যারেক্টার"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = str(
-                                "Customize your face, hair, hat, glasses, outfit, and colors for Mew World 3D.",
-                                "Mew World 3D-র জন্য মুখ, চুল, টুপি, চশমা ও পোশাক নিজের মতো সাজিয়ে সেভ করুন।"
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onOpenAvatarStudio,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("profile_avatar_studio_button")
-                        ) {
-                            Icon(Icons.Default.FaceRetouchingNatural, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(str("Customize 3D Avatar", "৩ডি অ্যাভাটার সাজান"), fontWeight = FontWeight.SemiBold)
-                        }
                     }
                 }
             }

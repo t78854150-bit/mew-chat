@@ -27,7 +27,4 @@
     <string name="group_poll">Poll</string>
     <string name="mute_notifications">Mute Notifications</string>
     <string name="unmute_notifications">Unmute Notifications</string>
-    <string name="mew_world_title">Mew World 3D</string>
-    <string name="avatar_studio_title">3D Character Studio</string>
-    <string name="invite_to_mew_world">Invite to Mew World</string>
 </resources>

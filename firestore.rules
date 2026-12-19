@@ -692,5 +692,36 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(callId) &&
         existing().callerId == request.auth.uid;
     }
+
+    match /ludoGames/{gameId} {
+      allow get: if isSignedIn() && isValidId(gameId);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() && isValidId(gameId) &&
+        incoming().hostUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().playerCount >= 2 && incoming().playerCount <= 4 &&
+        incoming().status == 'WAITING' &&
+        incoming().tokensCsv is string && incoming().tokensCsv.size() <= 160 &&
+        incoming().statusText is string && incoming().statusText.size() <= 140 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() && isValidId(gameId) &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().gameId == existing().gameId &&
+        incoming().playerCount == existing().playerCount &&
+        incoming().tokensCsv is string && incoming().tokensCsv.size() <= 160 &&
+        incoming().statusText is string && incoming().statusText.size() <= 140 &&
+        incoming().status in ['WAITING', 'PLAYING', 'FINISHED'] &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        (
+          request.auth.uid in existing().memberUids ||
+          (existing().status == 'WAITING' && incoming().memberUids.size() <= incoming().playerCount && request.auth.uid in incoming().memberUids)
+        );
+
+      allow delete: if isSignedIn() && isValidId(gameId) &&
+        existing().hostUid == request.auth.uid;
+    }
   }
 }

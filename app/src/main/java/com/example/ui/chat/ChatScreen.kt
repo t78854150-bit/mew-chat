@@ -66,7 +66,6 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Poll
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -127,7 +126,6 @@ import com.example.data.ChatMessage
 import com.example.data.MessageType
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
-import com.example.data.WorldInviteCodec
 import com.example.media.LinkUtils
 import com.example.ui.group.CreatePollDialog
 import com.example.ui.media.ImageReviewEditorDialog
@@ -153,7 +151,7 @@ fun ChatScreen(
     onJoinCall: (CallSession) -> Unit = {},
     onStartCall: (partnerUid: String, partnerName: String, partnerAvatarBase64: String, callType: CallType) -> Unit,
     onStartGroupCall: (groupName: String, groupAvatarBase64: String, memberUids: List<String>, callType: CallType) -> Unit = { _, _, _, _ -> },
-    onOpenWorld: (worldId: String) -> Unit = {}
+    onJoinLudo: (gameId: String, playerCount: Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -199,7 +197,6 @@ fun ChatScreen(
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showHeaderMenu by remember { mutableStateOf(false) }
     var showCreatePollDialog by remember { mutableStateOf(false) }
-    var showWorldInviteDialog by remember { mutableStateOf(false) }
     var pendingCallType by remember { mutableStateOf<CallType?>(null) }
     var flashedId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
@@ -629,17 +626,6 @@ fun ChatScreen(
                                     },
                                     modifier = Modifier.testTag("chat_info_menu_button")
                                 )
-                                if (canSend) {
-                                    DropdownMenuItem(
-                                        text = { Text(str("Invite to Mew World 3D", "Mew World 3D-তে ইনভাইট")) },
-                                        leadingIcon = { Icon(Icons.Default.Public, contentDescription = null) },
-                                        onClick = {
-                                            showHeaderMenu = false
-                                            showWorldInviteDialog = true
-                                        },
-                                        modifier = Modifier.testTag("chat_invite_world_menu_button")
-                                    )
-                                }
                                 if (isGroup && canSend) {
                                     DropdownMenuItem(
                                         text = { Text(str("Create Poll", "পোল তৈরি করুন")) },
@@ -988,7 +974,7 @@ fun ChatScreen(
                                             onTranscribeAudio = { viewModel.transcribeVoiceMessage(msg) },
                                             onVotePoll = { idx, allowMulti -> viewModel.voteInPoll(msg, idx, allowMulti) },
                                             onClosePoll = { viewModel.closePoll(msg) },
-                                            onJoinWorld = onOpenWorld
+                                            onJoinLudo = onJoinLudo
                                         )
                                     }
 
@@ -1410,44 +1396,6 @@ fun ChatScreen(
                                         )
                                     }
 
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable {
-                                                showAttachmentMenu = false
-                                                showWorldInviteDialog = true
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            .testTag("attach_option_mew_world")
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(50.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(Color(0xFF10B981), Color(0xFF6366F1))
-                                                    )
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Public,
-                                                contentDescription = "Invite to Mew World 3D",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = str("Mew World", "Mew World"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-
                                     if (isGroup) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1675,61 +1623,4 @@ fun ChatScreen(
             }
         )
     }
-
-    if (showWorldInviteDialog) {
-        val targetWorldId = WorldInviteCodec.defaultWorldIdForRoom(viewModel.roomId)
-        AlertDialog(
-            onDismissRequest = { showWorldInviteDialog = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Public,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            },
-            title = {
-                Text(
-                    text = str("Invite to Mew World 3D?", "Mew World 3D-তে ইনভাইট পাঠাবেন?"),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    text = str(
-                        "Send an encrypted Mew World invite to this chat so you can walk together, play Ludo or Tic-Tac-Toe, and hang out in the night park!",
-                        "এই চ্যাটে Mew World ইনভাইট পাঠান — একসাথে ৩ডি পার্কে হাঁটা, লুডু ও টিকিট্যাক খেলতে পারবেন!"
-                    )
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showWorldInviteDialog = false
-                        viewModel.sendWorldInvite(worldId = targetWorldId) { wid ->
-                            onOpenWorld(wid)
-                        }
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("world_invite_send_and_enter")
-                ) {
-                    Text(str("Invite & Enter", "ইনভাইট করে ঢুকুন"))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showWorldInviteDialog = false
-                        viewModel.sendWorldInvite(worldId = targetWorldId)
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("world_invite_send_only")
-                ) {
-                    Text(str("Send Only", "শুধু ইনভাইট পাঠান"))
-                }
-            }
-        )
-    }
-
 }

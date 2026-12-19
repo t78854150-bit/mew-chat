@@ -96,11 +96,14 @@ import com.example.ui.theme.AppThemeStyle
 import com.example.ui.theme.MewChatTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.AppUpdateManager
+import com.example.gamezone.GameZoneScreen
+import com.example.gamezone.LudoBackgroundFloatingBanner
+import com.example.gamezone.LudoBackgroundSession
+import com.example.gamezone.LudoGameScreen
+import com.example.gamezone.LudoMode
+import com.example.gamezone.LudoViewModel
 import com.example.update.UpdateDownloadStatus
-import com.example.world.AvatarCustomizerScreen
-import com.example.world.MewWorldScreen
-import com.example.world.WorldAvatarConfig
-import com.example.world.WorldViewModel
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -122,8 +125,8 @@ const val ROUTE_CONTACT_INFO = "contact/{roomId}"
 const val ROUTE_GROUP_INFO = "group/{roomId}"
 const val ROUTE_OWN_PROFILE = "own_profile"
 const val ROUTE_SETTINGS = "settings"
-const val ROUTE_MEW_WORLD = "mew_world?worldId={worldId}"
-const val ROUTE_AVATAR_STUDIO = "avatar_studio"
+const val ROUTE_GAME_ZONE = "game_zone"
+const val ROUTE_LUDO_GAME = "ludo_game?mode={mode}&gameId={gameId}&count={count}"
 
 @Composable
 fun MewChatApp(
@@ -611,22 +614,6 @@ fun MewChatApp(
                                 onCancel = { activePinModal = null }
                             )
                         } else {
-                            fun openMewWorld(worldId: String) {
-                                val currentCall = activeCall
-                                if (currentCall != null && !currentCall.isTerminal()) {
-                                    Toast.makeText(
-                                        context,
-                                        "End your active call before entering Mew World 3D",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    return
-                                }
-                                val target = worldId.ifBlank { "plaza_main" }
-                                navController.navigate("mew_world?worldId=${Uri.encode(target)}") {
-                                    launchSingleTop = true
-                                }
-                            }
-
                             Box(modifier = Modifier.fillMaxSize()) {
                                 NavHost(
                                     navController = navController,
@@ -646,8 +633,7 @@ fun MewChatApp(
                                             },
                                             onOpenOwnProfile = { navController.navigate(ROUTE_OWN_PROFILE) },
                                             onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                                            onOpenWorld = { openMewWorld("plaza_main") },
-                                            onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) }
+                                            onOpenGameZone = { navController.navigate(ROUTE_GAME_ZONE) }
                                         )
                                     }
 
@@ -749,7 +735,11 @@ fun MewChatApp(
                                                     )
                                                 )
                                             },
-                                            onOpenWorld = { worldId -> openMewWorld(worldId) }
+                                            onJoinLudo = { gameId, count ->
+                                                navController.navigate(
+                                                    "ludo_game?mode=${LudoMode.ONLINE_FRIENDS.key}&gameId=${Uri.encode(gameId)}&count=$count"
+                                                ) { launchSingleTop = true }
+                                            }
                                         )
                                     }
 
@@ -853,22 +843,27 @@ fun MewChatApp(
                                 composable(ROUTE_OWN_PROFILE) {
                                     OwnProfileScreen(
                                         viewModel = chatsListVm,
-                                        onBack = { navController.popBackStack() },
-                                        onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) }
+                                        onBack = { navController.popBackStack() }
                                     )
                                 }
 
-                                composable(ROUTE_AVATAR_STUDIO) {
-                                    val savedJson by chatsListVm.avatarConfigJson.collectAsStateWithLifecycle()
-                                    val initialCfg = remember(savedJson, user.uid) {
-                                        if (savedJson.isNotBlank()) WorldAvatarConfig.fromJson(savedJson)
-                                        else WorldAvatarConfig.defaultForUid(user.uid)
-                                    }
-                                    AvatarCustomizerScreen(
-                                        initialConfig = initialCfg,
-                                        onSave = { updated ->
-                                            chatsListVm.saveWorldAvatarConfig(updated.toJson()) {
-                                                navController.popBackStack()
+                                composable(ROUTE_GAME_ZONE) {
+                                    val localPrefs by chatsListVm.localSettings.collectAsStateWithLifecycle()
+                                    val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
+                                    GameZoneScreen(
+                                        currentUid = user.uid,
+                                        currentName = account?.displayName?.ifBlank { null } ?: "You",
+                                        currentAvatarBase64 = account?.avatarBase64.orEmpty(),
+                                        soundEnabled = localPrefs.gameSoundEnabled,
+                                        onToggleSound = { chatsListVm.setGameSoundEnabled(!localPrefs.gameSoundEnabled) },
+                                        onStartLocalLudo = {
+                                            navController.navigate("ludo_game?mode=${LudoMode.VS_AI_1V1.key}&gameId=local&count=2") {
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onOpenOnlineLudo = { gameId, count ->
+                                            navController.navigate("ludo_game?mode=${LudoMode.ONLINE_FRIENDS.key}&gameId=${Uri.encode(gameId)}&count=$count") {
+                                                launchSingleTop = true
                                             }
                                         },
                                         onBack = { navController.popBackStack() }
@@ -876,37 +871,46 @@ fun MewChatApp(
                                 }
 
                                 composable(
-                                    route = ROUTE_MEW_WORLD,
+                                    route = ROUTE_LUDO_GAME,
                                     arguments = listOf(
-                                        navArgument("worldId") {
-                                            type = NavType.StringType
-                                            defaultValue = "plaza_main"
-                                        }
+                                        navArgument("mode") { type = NavType.StringType; defaultValue = LudoMode.VS_AI_1V1.key },
+                                        navArgument("gameId") { type = NavType.StringType; defaultValue = "local" },
+                                        navArgument("count") { type = NavType.IntType; defaultValue = 2 }
                                     )
                                 ) { backStackEntry ->
-                                    val targetWorldId = backStackEntry.arguments?.getString("worldId").orEmpty().ifBlank { "plaza_main" }
-                                    val worldVm: WorldViewModel = viewModel(
+                                    val mode = LudoMode.fromKey(backStackEntry.arguments?.getString("mode"))
+                                    val gameId = backStackEntry.arguments?.getString("gameId").orEmpty().ifBlank { "local" }
+                                    val count = backStackEntry.arguments?.getInt("count") ?: 2
+                                    val account by chatsListVm.userAccountFlow.collectAsStateWithLifecycle()
+                                    val ludoVm: LudoViewModel = viewModel(
                                         viewModelStoreOwner = backStackEntry,
-                                        key = "${user.uid}_world_$targetWorldId",
+                                        key = "${user.uid}_ludo_${mode.key}_$gameId",
                                         factory = viewModelFactory {
                                             initializer {
-                                                WorldViewModel(
+                                                LudoViewModel(
                                                     appContext = appContext,
-                                                    chatRepo = chatRepo,
                                                     prefsRepo = prefsRepo,
-                                                    currentUserId = user.uid,
-                                                    initialWorldId = targetWorldId,
-                                                    userAccountFlow = userAccountHolder
+                                                    mode = mode,
+                                                    onlineGameId = gameId,
+                                                    localUid = user.uid,
+                                                    localName = account?.displayName?.ifBlank { null } ?: "You",
+                                                    localAvatarBase64 = account?.avatarBase64.orEmpty(),
+                                                    initialPlayerCount = count
                                                 )
                                             }
                                         }
                                     )
-                                    val worldChatsState by chatsListVm.chatItemsState.collectAsStateWithLifecycle()
-                                    MewWorldScreen(
-                                        viewModel = worldVm,
-                                        chatItemsState = worldChatsState,
-                                        onOpenAvatarStudio = { navController.navigate(ROUTE_AVATAR_STUDIO) },
-                                        onExitWorld = { navController.popBackStack() }
+                                    val chatItemsState by chatsListVm.chatItemsState.collectAsStateWithLifecycle()
+                                    LudoGameScreen(
+                                        viewModel = ludoVm,
+                                        chatItemsState = chatItemsState,
+                                        onInviteToChat = { roomId, memberUids, gId, pCount ->
+                                            chatsListVm.sendLudoInviteToRoom(roomId, memberUids, gId, pCount)
+                                        },
+                                        onMinimizeToChat = {
+                                            navController.popBackStack(ROUTE_CHATS, inclusive = false)
+                                        },
+                                        onExitFully = { navController.popBackStack() }
                                     )
                                 }
 
@@ -937,6 +941,27 @@ fun MewChatApp(
                                     )
                                 }
                             }
+                                val backStackEntry by navController.currentBackStackEntryAsState()
+                                val currentRoute = backStackEntry?.destination?.route.orEmpty()
+                                val ludoNotice by LudoBackgroundSession.noticeEvent.collectAsStateWithLifecycle()
+                                LaunchedEffect(ludoNotice) {
+                                    if (!ludoNotice.isNullOrBlank()) {
+                                        Toast.makeText(context, ludoNotice, Toast.LENGTH_LONG).show()
+                                        LudoBackgroundSession.clearNotice()
+                                    }
+                                }
+                                LudoBackgroundFloatingBanner(
+                                    visible = !currentRoute.startsWith("ludo_game"),
+                                    onReopen = { gameId, count ->
+                                        navController.navigate(
+                                            "ludo_game?mode=${LudoMode.ONLINE_FRIENDS.key}&gameId=${Uri.encode(gameId)}&count=$count"
+                                        ) { launchSingleTop = true }
+                                    },
+                                    onCloseRoom = {
+                                        LudoBackgroundSession.closeAndDeleteIfHost()
+                                    },
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                )
                                 CallOverlayHost(callViewModel = callVm)
                             }
                         }

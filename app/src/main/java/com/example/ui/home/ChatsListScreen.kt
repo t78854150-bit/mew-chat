@@ -37,13 +37,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonSearch
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -78,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.example.gamezone.VectorGameZoneIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -113,8 +112,7 @@ fun ChatsListScreen(
     onOpenCreateGroup: () -> Unit,
     onOpenOwnProfile: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenWorld: () -> Unit = {},
-    onOpenAvatarStudio: () -> Unit = {}
+    onOpenGameZone: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isOnline by NetworkMonitor.observeIsOnline(context).collectAsStateWithLifecycle()
@@ -471,6 +469,7 @@ fun ChatsListScreen(
                     }
                 }
 
+                // Game Zone Banner Button (replaces previous Mew World entry)
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color.Transparent,
@@ -480,86 +479,63 @@ fun ChatsListScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(Color(0xFF1E1B4B), Color(0xFF5B21B6), Color(0xFF0F766E))
+                                listOf(Color(0xFF140A2E), Color(0xFF3B1A7A), Color(0xFF1E1B4B))
                             )
                         )
+                        .border(
+                            1.dp,
+                            Color(0xFFFDE047).copy(alpha = 0.45f),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .clickable(onClick = onOpenGameZone)
+                        .testTag("home_game_zone_button")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
+                        VectorGameZoneIcon(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenWorld)
-                                .padding(horizontal = 4.dp)
-                                .testTag("home_mew_world_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Public,
-                                    contentDescription = "Enter Mew World 3D",
-                                    tint = Color(0xFFFDE047),
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = str("Mew World 3D", "Mew World 3D"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = str("Night Park • Ludo & Tic-Tac-Toe", "নাইট পার্ক • লুডু ও টিকিট্যাক"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFE2E8F0),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = str("Game Zone", "গেম জোন"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = str(
+                                    "Ludo Royal • AI & Play with Friends",
+                                    "লুডু রয়্যাল • এআই ও বন্ধুদের সাথে খেলুন"
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFDE68A),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-
                         Surface(
                             shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.18f),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onOpenAvatarStudio)
-                                .testTag("home_avatar_studio_button")
+                            color = Color(0xFFF59E0B),
+                            modifier = Modifier.height(34.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Box(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.FaceRetouchingNatural,
-                                    contentDescription = "Customize 3D Avatar",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
                                 Text(
-                                    text = str("Avatar", "অ্যাভাটার"),
-                                    color = Color.White,
+                                    text = str("Play", "খেলুন"),
+                                    color = Color(0xFF0F172A),
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }

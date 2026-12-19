@@ -17,8 +17,8 @@ import com.example.data.PhoneDirectoryEntry
 import com.example.data.RoomMember
 import com.example.data.UiState
 import com.example.data.UserAccount
-import com.example.data.WorldInviteCodec
 import com.example.data.normalizePhoneToE164
+import com.example.gamezone.LudoInviteCodec
 import com.example.media.ChatSoundPlayer
 import com.example.media.MediaUtils
 import com.example.notifications.MewListenerService
@@ -94,13 +94,6 @@ class ChatsListViewModel(
 
     val knownContactsFlow: StateFlow<List<PhoneDirectoryEntry>> = prefsRepo.knownContactsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
-
-    val avatarConfigJson: StateFlow<String> = combine(
-        prefsRepo.avatarConfigFlow,
-        userAccountFlow
-    ) { localJson, account ->
-        localJson.ifBlank { account?.avatarConfigJson.orEmpty() }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -181,8 +174,8 @@ class ChatsListViewModel(
             roomKey == null -> "Encrypted message"
             else -> E2eeCryptoManager.decryptText(room.lastMessageCipher, roomKey, room.id)
         }
-        val decryptedSummary = if (WorldInviteCodec.parse(rawSummary) != null) {
-            "🌍 Mew World 3D Invite"
+        val decryptedSummary = if (LudoInviteCodec.parse(rawSummary) != null) {
+            "Ludo Royal Game Invite"
         } else {
             rawSummary
         }
@@ -457,18 +450,43 @@ class ChatsListViewModel(
         }
     }
 
-    fun saveWorldAvatarConfig(configJson: String, onDone: () -> Unit = {}) {
+    fun setGameSoundEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            prefsRepo.setAvatarConfigJson(configJson)
-            chatRepo.updateWorldAvatarConfig(configJson)
-                .onSuccess {
-                    showToast("3D Avatar saved!")
-                    onDone()
-                }
-                .onFailure {
-                    showToast("3D Avatar saved locally")
-                    onDone()
-                }
+            prefsRepo.setGameSoundEnabled(enabled)
+        }
+    }
+
+    fun sendLudoInviteToRoom(
+        roomId: String,
+        memberUids: List<String>,
+        gameId: String,
+        playerCount: Int
+    ) {
+        viewModelScope.launch {
+            val chatList = (chatItemsState.value as? UiState.Success)?.data.orEmpty()
+            val item = chatList.firstOrNull { it.room.id == roomId } ?: run {
+                showToast("Chat room not ready")
+                return@launch
+            }
+            val roomKey = chatRepo.resolveRoomKey(item.room, item.members, currentUserId)
+            if (roomKey == null) {
+                showToast("Waiting for security key…")
+                return@launch
+            }
+            val hostName = userAccountFlow.value?.displayName?.ifBlank { null } ?: "Friend"
+            val payload = LudoInviteCodec.encode(gameId, hostName, playerCount)
+            chatRepo.sendEncryptedMessage(
+                roomId = roomId,
+                memberUids = memberUids.ifEmpty { item.room.memberUids },
+                roomKey = roomKey,
+                type = MessageType.TEXT,
+                plainText = payload,
+                senderName = hostName
+            ).onSuccess {
+                showToast("Ludo invite sent!")
+            }.onFailure {
+                showToast(it.localizedMessage ?: "Couldn't send Ludo invite")
+            }
         }
     }
 

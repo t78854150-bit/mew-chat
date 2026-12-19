@@ -28,6 +28,7 @@ data class LocalSettings(
     val appLockEnabled: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val chatSoundsEnabled: Boolean = true,
+    val gameSoundEnabled: Boolean = true,
     val sendReadReceipts: Boolean = true,
     val disappearingTimer: DisappearingTimer = DisappearingTimer.OFF,
     val lastActiveEpochMs: Long = 0L,
@@ -51,6 +52,7 @@ class LocalPreferencesRepository(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val CHAT_SOUNDS_ENABLED = booleanPreferencesKey("chat_sounds_enabled")
+        val GAME_SOUND_ENABLED = booleanPreferencesKey("game_sound_enabled")
         val SEND_READ_RECEIPTS = booleanPreferencesKey("send_read_receipts")
         val DISAPPEARING_TIMER = stringPreferencesKey("disappearing_timer")
         val LAST_ACTIVE_MS = longPreferencesKey("last_active_ms")
@@ -61,11 +63,6 @@ class LocalPreferencesRepository(private val context: Context) {
         val FCM_TOKEN = stringPreferencesKey("fcm_token")
         val CACHED_ACCOUNT_JSON = stringPreferencesKey("cached_account_json")
         val KNOWN_CONTACTS_JSON = stringPreferencesKey("known_contacts_json")
-        val AVATAR_CONFIG_JSON = stringPreferencesKey("world_avatar_config_json")
-    }
-
-    val avatarConfigFlow: Flow<String> = dataStore.data.map { prefs ->
-        prefs[Keys.AVATAR_CONFIG_JSON].orEmpty()
     }
 
     val settingsFlow: Flow<LocalSettings> = dataStore.data.map { prefs ->
@@ -79,6 +76,7 @@ class LocalPreferencesRepository(private val context: Context) {
             appLockEnabled = pinHash.isNotEmpty(),
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             chatSoundsEnabled = prefs[Keys.CHAT_SOUNDS_ENABLED] ?: true,
+            gameSoundEnabled = prefs[Keys.GAME_SOUND_ENABLED] ?: true,
             sendReadReceipts = prefs[Keys.SEND_READ_RECEIPTS] ?: true,
             disappearingTimer = DisappearingTimer.fromKey(prefs[Keys.DISAPPEARING_TIMER]),
             lastActiveEpochMs = prefs[Keys.LAST_ACTIVE_MS] ?: 0L,
@@ -96,12 +94,9 @@ class LocalPreferencesRepository(private val context: Context) {
 
     suspend fun getSnapshot(): LocalSettings = settingsFlow.first()
 
-    suspend fun setAvatarConfigJson(json: String) {
-        dataStore.edit { it[Keys.AVATAR_CONFIG_JSON] = json.take(2048) }
+    suspend fun setGameSoundEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.GAME_SOUND_ENABLED] = enabled }
     }
-
-    suspend fun getAvatarConfigJson(): String =
-        dataStore.data.first()[Keys.AVATAR_CONFIG_JSON].orEmpty()
 
     suspend fun setAppTheme(theme: AppThemeStyle) {
         dataStore.edit { it[Keys.APP_THEME] = theme.key }
@@ -214,16 +209,12 @@ class LocalPreferencesRepository(private val context: Context) {
             put("phoneNumber", account.phoneNumber)
             put("phoneKey", account.phoneKey)
             put("avatarBase64", account.avatarBase64)
-            put("avatarConfigJson", account.avatarConfigJson)
             put("e2eePublicKey", account.e2eePublicKey)
             put("encryptedPrivateKey", account.encryptedPrivateKey)
             put("fcmToken", account.fcmToken)
         }.toString()
         dataStore.edit {
             it[Keys.CACHED_ACCOUNT_JSON] = json
-            if (account.avatarConfigJson.isNotBlank()) {
-                it[Keys.AVATAR_CONFIG_JSON] = account.avatarConfigJson.take(2048)
-            }
         }
     }
 
@@ -241,7 +232,6 @@ class LocalPreferencesRepository(private val context: Context) {
                 phoneNumber = obj.optString("phoneNumber"),
                 phoneKey = obj.optString("phoneKey"),
                 avatarBase64 = obj.optString("avatarBase64"),
-                avatarConfigJson = obj.optString("avatarConfigJson"),
                 e2eePublicKey = obj.optString("e2eePublicKey"),
                 encryptedPrivateKey = obj.optString("encryptedPrivateKey"),
                 fcmToken = obj.optString("fcmToken")
