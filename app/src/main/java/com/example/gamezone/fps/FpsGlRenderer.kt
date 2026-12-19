@@ -76,6 +76,7 @@ class FpsGlRenderer(
     private var width = 1280
     private var height = 720
     private var lastFrameNs = 0L
+    private var builtMapId: FpsMapId? = null
 
     private val dynamicFloats = FloatArray(128 * 6)
     private val dynamicBuffer: FloatBuffer = ByteBuffer.allocateDirect(dynamicFloats.size * 4)
@@ -110,7 +111,7 @@ class FpsGlRenderer(
         sUseLightLoc = GLES20.glGetUniformLocation(solidProgram, "uUseLight")
 
         textures = FpsTextures.loadAll()
-        buildWorldGeometry()
+        buildWorldGeometry(FpsMap.activeMapId)
         buildUnitCube()
         lastFrameNs = System.nanoTime()
     }
@@ -145,7 +146,13 @@ class FpsGlRenderer(
         onFrameUpdate(dt, width, height, vpMatrix)
 
         val updated = renderStateProvider()
-        Matrix.perspectiveM(projMatrix, 0, updated.fovDeg, aspect, 0.1f, 220f)
+        // Rebuild static geometry on GL thread whenever active map changes
+        if (updated.mapId != builtMapId) {
+            buildWorldGeometry(updated.mapId)
+        }
+        val theme = FpsMap.mapData(updated.mapId).theme
+
+        Matrix.perspectiveM(projMatrix, 0, updated.fovDeg, aspect, 0.1f, 240f)
         val ry = Math.toRadians(updated.camYawDeg.toDouble())
         val rp = Math.toRadians(updated.camPitchDeg.toDouble())
         Matrix.setLookAtM(
@@ -158,14 +165,16 @@ class FpsGlRenderer(
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
+        GLES20.glClearColor(theme.fogR, theme.fogG, theme.fogB, 1.0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-        drawSkyBackdrop(updated.camX, updated.camY, updated.camZ)
-        drawTexturedWorld()
+        drawSkyBackdrop(updated.camX, updated.camY, updated.camZ, theme)
+        drawTexturedWorld(theme)
         if (updated.enableShadows) {
             drawGroundShadows(updated)
         }
         drawPickups(updated)
+        drawFlags(updated)
         drawPlayers(updated)
         drawGrenades(updated)
         drawTracersAndSparks(updated)
@@ -177,7 +186,7 @@ class FpsGlRenderer(
         }
     }
 
-    private fun drawSkyBackdrop(camX: Float, camY: Float, camZ: Float) {
+    private fun drawSkyBackdrop(camX: Float, camY: Float, camZ: Float, theme: FpsMapTheme) {
         GLES20.glDepthMask(false)
         GLES20.glUseProgram(solidProgram)
         GLES20.glUniform1f(sUseLightLoc, 0f)
@@ -185,27 +194,27 @@ class FpsGlRenderer(
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX, camY + 4f, camZ)
-        Matrix.scaleM(modelMatrix, 0, 175f, 18f, 175f)
-        drawSolidCube(0.86f, 0.80f, 0.68f, 1f)
+        Matrix.scaleM(modelMatrix, 0, 185f, 18f, 185f)
+        drawSolidCube(theme.skyHorizonR, theme.skyHorizonG, theme.skyHorizonB, 1f)
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX, camY + 44f, camZ)
-        Matrix.scaleM(modelMatrix, 0, 170f, 1.5f, 170f)
-        drawSolidCube(0.24f, 0.56f, 0.88f, 1f)
+        Matrix.scaleM(modelMatrix, 0, 180f, 1.5f, 180f)
+        drawSolidCube(theme.skyZenithR, theme.skyZenithG, theme.skyZenithB, 1f)
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, camX + 68f, camY + 56f, camZ - 95f)
         Matrix.scaleM(modelMatrix, 0, 12f, 12f, 4f)
-        drawSolidCube(1.0f, 0.96f, 0.80f, 1f)
+        drawSolidCube(theme.sunR, theme.sunG, theme.sunB, 1f)
 
         GLES20.glDepthMask(true)
     }
 
-    private fun drawTexturedWorld() {
+    private fun drawTexturedWorld(theme: FpsMapTheme) {
         GLES20.glUseProgram(texturedProgram)
-        GLES20.glUniform3f(tFogColorLoc, 0.82f, 0.78f, 0.70f)
-        GLES20.glUniform1f(tFogNearLoc, 28f)
-        GLES20.glUniform1f(tFogFarLoc, 122f)
+        GLES20.glUniform3f(tFogColorLoc, theme.fogR, theme.fogG, theme.fogB)
+        GLES20.glUniform1f(tFogNearLoc, theme.fogNear)
+        GLES20.glUniform1f(tFogFarLoc, theme.fogFar)
         GLES20.glUniform3f(tSunDirLoc, SUN_X, SUN_Y, SUN_Z)
 
         Matrix.setIdentityM(modelMatrix, 0)
@@ -304,6 +313,61 @@ class FpsGlRenderer(
                 Matrix.scaleM(modelMatrix, 0, 0.78f, 0.08f, 0.22f)
                 drawSolidCube(0.98f, 0.78f, 0.18f, 1f)
             }
+        }
+    }
+
+    // Renders Capture the Flag pedestals, waving banners, and dropped/carried flags
+    private fun drawFlags(snap: FpsRenderSnapshot) {
+        val flags = listOfNotNull(snap.alphaFlag, snap.bravoFlag)
+        if (flags.isEmpty()) return
+        val tSec = (System.currentTimeMillis() % 100_000L) / 1000f
+        val wave = sin(tSec * 5.2f) * 8f
+
+        GLES20.glUseProgram(solidProgram)
+        GLES20.glUniform1f(sUseLightLoc, 1f)
+        GLES20.glUniform3f(sSunDirLoc, SUN_X, SUN_Y, SUN_Z)
+
+        val mapData = FpsMap.mapData(snap.mapId)
+        for (flag in flags) {
+            val isAlpha = flag.team == FpsTeam.ALPHA
+            val fr = if (isAlpha) 0.22f else 0.98f
+            val fg = if (isAlpha) 0.74f else 0.62f
+            val fb = if (isAlpha) 0.98f else 0.08f
+
+            // Always draw home base pedestal pad
+            val baseSpot = if (isAlpha) mapData.alphaFlagSpot else mapData.bravoFlagSpot
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, baseSpot.first, 0.05f, baseSpot.second)
+            Matrix.scaleM(modelMatrix, 0, 2.2f, 0.10f, 2.2f)
+            drawSolidCube(fr * 0.45f, fg * 0.45f, fb * 0.45f, 0.95f)
+
+            val carrier = if (flag.status == FpsFlagStatus.CARRIED) {
+                snap.players.firstOrNull { it.uid == flag.carrierUid && it.alive }
+            } else null
+
+            // Don't draw the flag inside our own first-person face when we're carrying it
+            if (carrier != null && carrier.uid == snap.localUid) continue
+
+            val fx = carrier?.x ?: flag.x
+            val fy = carrier?.let { it.y + 1.3f } ?: 0f
+            val fz = carrier?.z ?: flag.z
+            val poleH = if (carrier != null) 1.9f else 3.8f
+
+            // Pole
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, fx, fy + poleH * 0.5f, fz)
+            Matrix.scaleM(modelMatrix, 0, 0.12f, poleH, 0.12f)
+            drawSolidCube(0.85f, 0.88f, 0.92f, 1f)
+
+            // Banner cloth
+            GLES20.glUniform1f(sUseLightLoc, 0f)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, fx, fy + poleH - 0.55f, fz)
+            Matrix.rotateM(modelMatrix, 0, wave, 0f, 1f, 0f)
+            Matrix.translateM(modelMatrix, 0, 0.65f, 0f, 0f)
+            Matrix.scaleM(modelMatrix, 0, 1.25f, 0.78f, 0.10f)
+            drawSolidCube(fr, fg, fb, 1f)
+            GLES20.glUniform1f(sUseLightLoc, 1f)
         }
     }
 
@@ -531,6 +595,30 @@ class FpsGlRenderer(
                 drawSolidCubeWithMvp(mvpMatrix, 0.82f, 0.88f, 0.94f, 1f)
             }
         }
+
+        // Visual cues for unlocked attachments currently active on ranged weapons
+        if (!snap.weapon.isMelee) {
+            if (snap.silencerActive) {
+                val silZ = when (snap.weapon) {
+                    FpsWeapon.SNIPER -> -1.04f
+                    FpsWeapon.SHOTGUN -> -0.84f
+                    FpsWeapon.RIFLE -> -0.86f
+                    FpsWeapon.SMG -> -0.54f
+                    else -> -0.36f
+                }
+                gunPart(0f, 0.015f, silZ, 0.052f, 0.052f, 0.22f, 0.08f, 0.09f, 0.11f)
+            }
+            if (snap.scopeActive && !snap.weapon.isFullScope) {
+                gunPart(0f, 0.095f, -0.05f, 0.058f, 0.058f, 0.22f, 0.09f, 0.10f, 0.12f)
+                GLES20.glUniform1f(sUseLightLoc, 0f)
+                gunPart(0f, 0.095f, 0.06f, 0.036f, 0.036f, 0.01f, 0.16f, 0.72f, 0.98f)
+                GLES20.glUniform1f(sUseLightLoc, 1f)
+            }
+            if (snap.extMagActive) {
+                val magZ = if (snap.weapon == FpsWeapon.PISTOL) 0.04f else -0.09f
+                gunPart(0f, -0.22f, magZ, 0.056f, 0.14f, 0.098f, 0.22f, 0.26f, 0.30f)
+            }
+        }
     }
 
     private fun drawMuzzleFlash(ox: Float, oy: Float, oz: Float, size: Float) {
@@ -565,9 +653,11 @@ class FpsGlRenderer(
         GLES20.glDisableVertexAttribArray(sNormLoc)
     }
 
-    private fun buildWorldGeometry() {
+    private fun buildWorldGeometry(mapId: FpsMapId) {
+        builtMapId = mapId
+        val mapData = FpsMap.mapData(mapId)
         val lists = FpsMaterial.entries.associateWith { ArrayList<Float>() }
-        val g = FpsMap.HALF_SIZE + 2f
+        val g = mapData.halfSize + 2f
         val gUv = g * 0.25f
         pushQuad(
             lists[FpsMaterial.GROUND]!!,
@@ -578,7 +668,7 @@ class FpsGlRenderer(
             0f, 1f, 0f
         )
 
-        for (b in FpsMap.boxes) {
+        for (b in mapData.boxes) {
             val out = lists[b.material] ?: continue
             val s = b.uvScale
             val x0 = b.minX; val y0 = b.minY; val z0 = b.minZ
@@ -591,7 +681,7 @@ class FpsGlRenderer(
             pushQuad(out, x0, y1, z1, 0f, 0f, x1, y1, z1, w * s, 0f, x1, y1, z0, w * s, d * s, x0, y1, z0, 0f, d * s, 0f, 1f, 0f)
         }
 
-        for (ramp in FpsMap.ramps) {
+        for (ramp in mapData.ramps) {
             val out = lists[ramp.material] ?: continue
             val (x0, x1, z0, z1) = listOf(ramp.minX, ramp.maxX, ramp.minZ, ramp.maxZ)
             val yA: Float; val yB: Float; val yC: Float; val yD: Float
@@ -777,6 +867,7 @@ class FpsGlRenderer(
 }
 
 data class FpsRenderSnapshot(
+    val mapId: FpsMapId = FpsMapId.SANDSTONE,
     val localUid: String,
     val localAlive: Boolean,
     val camX: Float,
@@ -794,6 +885,11 @@ data class FpsRenderSnapshot(
     val recoilKick: Float,
     val muzzleFlashActive: Boolean,
     val enableShadows: Boolean,
+    val silencerActive: Boolean = false,
+    val scopeActive: Boolean = false,
+    val extMagActive: Boolean = false,
+    val alphaFlag: FpsFlagState? = null,
+    val bravoFlag: FpsFlagState? = null,
     val players: List<FpsPlayerState>,
     val pickups: List<FpsPickupState>,
     val grenades: List<FpsGrenade>,

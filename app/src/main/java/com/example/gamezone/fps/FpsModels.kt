@@ -11,6 +11,25 @@ const val FPS_GRENADE_MAX = 2
 const val FPS_GRENADE_RADIUS = 8.5f
 const val FPS_GRENADE_MAX_DMG = 105
 const val FPS_GRENADE_FUSE_SEC = 1.65f
+const val FPS_CTF_TARGET_CAPTURES = 3
+
+// Selectable 3D arenas with distinct layouts and lighting themes
+enum class FpsMapId(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val tag: String,
+    val description: String
+) {
+    SANDSTONE("SANDSTONE", "Sandstone", "SAND", "BALANCED", "96m desert compound with mid deck & arches"),
+    WAREHOUSE("WAREHOUSE", "Warehouse CQB", "CQB", "TIGHT CQB", "56m close-quarters depot & container lanes"),
+    RIDGE_OUTPOST("RIDGE_OUTPOST", "Ridge Outpost", "RIDGE", "SNIPER", "116m open valley with elevated sniper towers");
+
+    companion object {
+        fun fromKey(raw: String?): FpsMapId =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: SANDSTONE
+    }
+}
 
 // Selectable game modes in Strike Zone 3D (synced across lobby and online matches)
 enum class FpsGameMode(
@@ -21,8 +40,9 @@ enum class FpsGameMode(
     val isFreeForAll: Boolean
 ) {
     TDM("TDM", "Team Deathmatch", "TDM", "Blue CT vs Amber T", isFreeForAll = false),
+    CTF("CTF", "Capture the Flag", "CTF", "Steal enemy flag & return home", isFreeForAll = false),
     FFA("FFA", "Free-for-All", "FFA", "Every player for themselves", isFreeForAll = true),
-    GUN_GAME("GUN_GAME", "Gun Game", "GUN GAME", "6-weapon kill ladder to Knife", isFreeForAll = true);
+    GUN_GAME("GUN_GAME", "Gun Game", "GUN", "6-weapon kill ladder to Knife", isFreeForAll = true);
 
     companion object {
         fun fromKey(raw: String?): FpsGameMode =
@@ -134,13 +154,116 @@ enum class FpsCrosshairColor(val key: String, val label: String, val colorHex: L
     }
 }
 
-// DataStore-persisted weapon loadout and crosshair customization
+// Level-unlocked tactical weapon attachments selectable in Loadout
+enum class FpsAttachmentId(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+    val unlockLevel: Int
+) {
+    EXT_MAG("EXT_MAG", "Extended Mag", "EXT MAG", "+35% magazine capacity (+0.12s reload)", unlockLevel = 2),
+    SILENCER("SILENCER", "Silencer", "SILENCER", "Muffled shot, -12% recoil, lower flash", unlockLevel = 3),
+    SCOPE("SCOPE", "Tactical Scope", "SCOPE", "-28% ADS FOV zoom, -45% ADS spread", unlockLevel = 4);
+
+    fun isUnlocked(level: Int): Boolean = level >= unlockLevel
+}
+
+// DataStore-persisted weapon loadout, attachments, and crosshair customization
 data class FpsLoadout(
     val primaryWeapon: FpsWeapon = FpsWeapon.RIFLE,
     val secondaryWeapon: FpsWeapon = FpsWeapon.PISTOL,
-    val crosshairColor: FpsCrosshairColor = FpsCrosshairColor.GREEN
+    val crosshairColor: FpsCrosshairColor = FpsCrosshairColor.GREEN,
+    val extendedMagEnabled: Boolean = false,
+    val silencerEnabled: Boolean = false,
+    val scopeEnabled: Boolean = false
 ) {
     fun slotWeapons(): List<FpsWeapon> = listOf(primaryWeapon, secondaryWeapon, FpsWeapon.KNIFE)
+
+    fun hasActiveExtMag(level: Int): Boolean = extendedMagEnabled && FpsAttachmentId.EXT_MAG.isUnlocked(level)
+    fun hasActiveSilencer(level: Int): Boolean = silencerEnabled && FpsAttachmentId.SILENCER.isUnlocked(level)
+    fun hasActiveScope(level: Int): Boolean = scopeEnabled && FpsAttachmentId.SCOPE.isUnlocked(level)
+
+    fun effectiveMagSize(weapon: FpsWeapon, level: Int): Int {
+        if (weapon.isMelee || !hasActiveExtMag(level)) return weapon.magSize
+        return kotlin.math.ceil(weapon.magSize * 1.35f).toInt()
+    }
+
+    fun effectiveReloadMs(weapon: FpsWeapon, level: Int): Long {
+        if (weapon.isMelee || !hasActiveExtMag(level)) return weapon.reloadMs
+        return weapon.reloadMs + 120L
+    }
+
+    fun effectiveAdsFov(weapon: FpsWeapon, level: Int): Float {
+        if (weapon.isMelee || weapon.isFullScope || !hasActiveScope(level)) return weapon.adsFov
+        return (weapon.adsFov * 0.72f).coerceAtLeast(24f)
+    }
+
+    fun effectiveAdsSpread(weapon: FpsWeapon, level: Int): Float {
+        if (weapon.isMelee || !hasActiveScope(level)) return weapon.adsSpreadDeg
+        return weapon.adsSpreadDeg * 0.55f
+    }
+
+    fun effectiveRecoilPitch(weapon: FpsWeapon, level: Int): Float {
+        if (weapon.isMelee || !hasActiveSilencer(level)) return weapon.recoilKickPitch
+        return weapon.recoilKickPitch * 0.88f
+    }
+}
+
+// Capture the Flag status synced in `/fpsRooms/{roomId}.ctfState`
+enum class FpsFlagStatus(val key: String) {
+    HOME("HOME"),
+    CARRIED("CARRIED"),
+    DROPPED("DROPPED");
+
+    companion object {
+        fun fromKey(raw: String?): FpsFlagStatus =
+            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: HOME
+    }
+}
+
+data class FpsFlagState(
+    val team: FpsTeam,
+    val status: FpsFlagStatus = FpsFlagStatus.HOME,
+    val x: Float = 0f,
+    val z: Float = 0f,
+    val carrierUid: String = ""
+) {
+    fun encode(): String = listOf(
+        status.key,
+        "%.1f".format(java.util.Locale.US, x),
+        "%.1f".format(java.util.Locale.US, z),
+        carrierUid.replace("|", "").replace(",", "").take(64)
+    ).joinToString(",")
+
+    companion object {
+        fun decode(team: FpsTeam, raw: String?): FpsFlagState? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split(",")
+            if (parts.size < 3) return null
+            return runCatching {
+                FpsFlagState(
+                    team = team,
+                    status = FpsFlagStatus.fromKey(parts[0]),
+                    x = parts[1].toFloat(),
+                    z = parts[2].toFloat(),
+                    carrierUid = parts.getOrNull(3).orEmpty()
+                )
+            }.getOrNull()
+        }
+
+        fun encodePair(alpha: FpsFlagState, bravo: FpsFlagState): String =
+            "${alpha.encode()}|${bravo.encode()}"
+
+        fun decodePair(raw: String?): Pair<FpsFlagState, FpsFlagState>? {
+            if (raw.isNullOrBlank()) return null
+            val halves = raw.split("|")
+            if (halves.size < 2) return null
+            val a = decode(FpsTeam.ALPHA, halves[0]) ?: return null
+            val b = decode(FpsTeam.BRAVO, halves[1]) ?: return null
+            return a to b
+        }
+    }
 }
 
 enum class FpsConnectionState(val label: String) {
@@ -539,6 +662,9 @@ data class FpsRoomDoc(
     val teamSize: Int = 2,
     val status: String = "WAITING",
     val gameMode: String = FpsGameMode.TDM.key,
+    val mapId: String = FpsMapId.SANDSTONE.key,
+    val mapVotes: Map<String, String> = emptyMap(),
+    val ctfState: String = "",
     val botDifficulty: String = BotDifficulty.NORMAL.key,
     val alphaScore: Int = 0,
     val bravoScore: Int = 0,
@@ -557,10 +683,34 @@ data class FpsRoomDoc(
 ) {
     fun matchSize(): FpsMatchSize = FpsMatchSize.fromTeamSize(teamSize)
     fun resolvedGameMode(): FpsGameMode = FpsGameMode.fromKey(gameMode)
+    fun resolvedMapId(): FpsMapId = FpsMapId.fromKey(mapId)
     fun resolvedDifficulty(): BotDifficulty = BotDifficulty.fromKey(botDifficulty)
     fun playerTeam(uid: String): FpsTeam = FpsTeam.fromKey(teamMap[uid])
     fun alphaMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.ALPHA }
     fun bravoMembers(): List<String> = memberUids.filter { playerTeam(it) == FpsTeam.BRAVO }
+
+    fun voteCountsByMap(): Map<FpsMapId, Int> {
+        val counts = mutableMapOf<FpsMapId, Int>()
+        FpsMapId.entries.forEach { counts[it] = 0 }
+        for ((_, raw) in mapVotes) {
+            val id = FpsMapId.fromKey(raw)
+            counts[id] = (counts[id] ?: 0) + 1
+        }
+        return counts
+    }
+
+    fun winningMapId(): FpsMapId {
+        if (mapVotes.isEmpty()) return resolvedMapId()
+        val counts = voteCountsByMap()
+        val maxVotes = counts.values.maxOrNull() ?: 0
+        if (maxVotes <= 0) return resolvedMapId()
+        val fallback = resolvedMapId()
+        return if ((counts[fallback] ?: 0) == maxVotes) {
+            fallback
+        } else {
+            FpsMapId.entries.maxByOrNull { counts[it] ?: 0 } ?: fallback
+        }
+    }
 }
 
 data class FpsKillFeedItem(
@@ -586,18 +736,28 @@ data class ProjectedEnemyTag(
 )
 
 data class FpsHudState(
+    val mapId: FpsMapId = FpsMapId.SANDSTONE,
     val gameMode: FpsGameMode = FpsGameMode.TDM,
     val localTeam: FpsTeam = FpsTeam.ALPHA,
     val hp: Int = 100,
     val alive: Boolean = true,
     val respawnSec: Int = 0,
+    val spectatingUid: String? = null,
+    val spectatingName: String? = null,
+    val spectatingHp: Int = 0,
+    val canCycleSpectate: Boolean = false,
     val weapon: FpsWeapon = FpsWeapon.RIFLE,
     val ammoInMag: Int = 30,
+    val effectiveMagSize: Int = 30,
     val grenadesLeft: Int = FPS_GRENADE_MAX,
     val gunGameTier: Int = 0,
     val gunGameMaxTier: Int = FpsWeapon.gunGameLadder.size,
     val tierUpBannerText: String = "",
     val tierUpBannerAlpha: Float = 0f,
+    val alphaFlag: FpsFlagState? = null,
+    val bravoFlag: FpsFlagState? = null,
+    val flagBannerText: String = "",
+    val flagBannerAlpha: Float = 0f,
     val isReloading: Boolean = false,
     val reloadProgress: Float = 0f,
     val isScoped: Boolean = false,

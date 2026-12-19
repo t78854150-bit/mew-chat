@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import com.example.gamezone.fps.BotDifficulty
 import com.example.gamezone.fps.FpsBackgroundSession
 import com.example.gamezone.fps.FpsGameMode
+import com.example.gamezone.fps.FpsMapId
 import com.example.gamezone.fps.FpsMatchSize
 import com.example.gamezone.fps.FpsRepository
 import com.example.gamezone.fps.FpsTeam
@@ -86,7 +87,7 @@ fun GameZoneScreen(
     onToggleSound: () -> Unit,
     onStartLocalLudo: () -> Unit,
     onOpenOnlineLudo: (gameId: String, playerCount: Int) -> Unit,
-    onStartLocalFps: (teamSize: Int, team: FpsTeam, difficulty: BotDifficulty, gameMode: FpsGameMode) -> Unit,
+    onStartLocalFps: (teamSize: Int, team: FpsTeam, difficulty: BotDifficulty, gameMode: FpsGameMode, mapId: FpsMapId) -> Unit,
     onOpenFpsLobby: (roomId: String, teamSize: Int) -> Unit,
     onOpenFpsLeaderboard: () -> Unit,
     onOpenFpsLoadout: () -> Unit,
@@ -119,6 +120,7 @@ fun GameZoneScreen(
     var selectedFpsTeam by remember { mutableStateOf(FpsTeam.ALPHA) }
     var selectedBotDifficulty by remember { mutableStateOf(BotDifficulty.NORMAL) }
     var selectedFpsMode by remember { mutableStateOf(FpsGameMode.TDM) }
+    var selectedFpsMap by remember { mutableStateOf(FpsMapId.SANDSTONE) }
     var fpsJoinCode by remember { mutableStateOf("") }
     var fpsBusy by remember { mutableStateOf(false) }
     var fpsError by remember { mutableStateOf<String?>(null) }
@@ -407,7 +409,7 @@ fun GameZoneScreen(
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = "Huge 96m Sandstone Map • Rifle, Shotgun & Scope Sniper • 1v1 to 4v4",
+                                        text = "3 Maps (Sandstone • Warehouse CQB • Ridge Outpost) • TDM, FFA, Gun Game & CTF • Level Attachments",
                                         color = Color(0xFFE2E8F0),
                                         fontSize = 12.sp,
                                         lineHeight = 16.sp
@@ -786,6 +788,45 @@ fun GameZoneScreen(
                             }
                         }
                     }
+                    Text("Map:")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsMapId.entries.forEach { mapOption ->
+                            val sel = selectedFpsMap == mapOption
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFFA78BFA) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsMap = mapOption }
+                                    .testTag("fps_local_map_${mapOption.key.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = mapOption.shortLabel,
+                                        color = if (sel) Color(0xFF0F172A) else Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mapOption.tag,
+                                        color = if (sel) Color(0xFF1E1B4B) else Color(0xFF94A3B8),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Text("Match Size:")
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FpsMatchSize.entries.forEach { sz ->
@@ -854,7 +895,7 @@ fun GameZoneScreen(
                 Button(
                     onClick = {
                         showFpsLocalDialog = false
-                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam, selectedBotDifficulty, selectedFpsMode)
+                        onStartLocalFps(selectedFpsSize.teamSize, selectedFpsTeam, selectedBotDifficulty, selectedFpsMode, selectedFpsMap)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
                     modifier = Modifier.height(48.dp).testTag("fps_local_start_confirm")
@@ -907,7 +948,46 @@ fun GameZoneScreen(
                             }
                         }
                     }
-                    Text("Select format (you can assign sides in TDM inside the lobby):")
+                    Text("Starting Map (squad can vote in lobby):")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FpsMapId.entries.forEach { mapOption ->
+                            val sel = selectedFpsMap == mapOption
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (sel) Color(0xFFA78BFA) else Color(0xFF1E293B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedFpsMap = mapOption }
+                                    .testTag("fps_create_map_${mapOption.key.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = mapOption.shortLabel,
+                                        color = if (sel) Color(0xFF0F172A) else Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mapOption.tag,
+                                        color = if (sel) Color(0xFF1E1B4B) else Color(0xFF94A3B8),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text("Select format (you can assign sides in TDM/CTF inside the lobby):")
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FpsMatchSize.entries.forEach { sz ->
                             val sel = selectedFpsSize == sz
@@ -964,7 +1044,7 @@ fun GameZoneScreen(
                         fpsBusy = true
                         fpsError = null
                         scope.launch {
-                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize, selectedBotDifficulty, selectedFpsMode)
+                            fpsRepo.createRoom(currentUid, currentName, currentAvatarBase64, selectedFpsSize, selectedBotDifficulty, selectedFpsMode, selectedFpsMap)
                                 .onSuccess { created ->
                                     FpsBackgroundSession.startWatching(
                                         appContext = context.applicationContext,

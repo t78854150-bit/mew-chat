@@ -724,6 +724,12 @@ service cloud.firestore {
         existing().hostUid == request.auth.uid;
     }
 
+    function isValidFpsRoomFields(data) {
+      return (!('mapId' in data) || data.mapId in ['SANDSTONE', 'WAREHOUSE', 'RIDGE_OUTPOST']) &&
+        (!('mapVotes' in data) || (data.mapVotes is map && data.mapVotes.size() <= 16)) &&
+        (!('ctfState' in data) || (data.ctfState is string && data.ctfState.size() <= 200));
+    }
+
     match /fpsRooms/{roomId} {
       allow get: if isSignedIn() && isValidId(roomId);
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
@@ -736,10 +742,11 @@ service cloud.firestore {
         incoming().status == 'WAITING' &&
         incoming().alphaScore == 0 &&
         incoming().bravoScore == 0 &&
-        incoming().targetKills >= 5 && incoming().targetKills <= 40 &&
+        incoming().targetKills >= 3 && incoming().targetKills <= 40 &&
         incoming().memberUids is list && incoming().memberUids.size() == 1 &&
         incoming().players is map && incoming().players.size() == 1 &&
         incoming().teamMap is map && incoming().teamMap.size() == 1 &&
+        isValidFpsRoomFields(incoming()) &&
         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
@@ -751,6 +758,7 @@ service cloud.firestore {
         incoming().status in ['WAITING', 'PLAYING', 'FINISHED'] &&
         incoming().alphaScore is int && incoming().alphaScore >= 0 && incoming().alphaScore <= 100 &&
         incoming().bravoScore is int && incoming().bravoScore >= 0 && incoming().bravoScore <= 100 &&
+        isValidFpsRoomFields(incoming()) &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
         (
           request.auth.uid in existing().memberUids ||

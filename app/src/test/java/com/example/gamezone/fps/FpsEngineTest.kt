@@ -163,6 +163,72 @@ class FpsEngineTest {
         )
         assertEquals("ally_in_ffa", ffaHit.hitPlayerUid)
     }
+
+    @Test
+    fun `three data driven maps ctf codec map voting and level attachments work`() {
+        // Verify all 3 data-driven maps load cleanly with spawns, pickups, cover and flags
+        for (mapId in FpsMapId.entries) {
+            val data = FpsMap.mapData(mapId)
+            assertEquals(mapId, data.id)
+            assertTrue(data.halfSize >= 24f)
+            assertTrue(data.boxes.isNotEmpty())
+            assertEquals(4, data.alphaSpawns.size)
+            assertEquals(4, data.bravoSpawns.size)
+            assertTrue(data.pickupSpots.isNotEmpty())
+            assertTrue(data.botWaypoints.isNotEmpty())
+        }
+        // CQB Warehouse is tighter than Sandstone, and Ridge Outpost is wider for sniping
+        assertTrue(FpsMap.mapData(FpsMapId.WAREHOUSE).halfSize < FpsMap.mapData(FpsMapId.SANDSTONE).halfSize)
+        assertTrue(FpsMap.mapData(FpsMapId.RIDGE_OUTPOST).halfSize > FpsMap.mapData(FpsMapId.SANDSTONE).halfSize)
+
+        // CTF mode & flag state pair encoding round trip
+        assertEquals(FpsGameMode.CTF, FpsGameMode.fromKey("CTF"))
+        assertTrue(!FpsGameMode.CTF.isFreeForAll)
+        val alphaFlag = FpsFlagState(FpsTeam.ALPHA, FpsFlagStatus.CARRIED, 12.2f, -4.5f, "bob_1")
+        val bravoFlag = FpsFlagState(FpsTeam.BRAVO, FpsFlagStatus.DROPPED, -3.8f, 8.0f, "")
+        val decodedPair = FpsFlagState.decodePair(FpsFlagState.encodePair(alphaFlag, bravoFlag))
+        assertNotNull(decodedPair)
+        assertEquals(FpsFlagStatus.CARRIED, decodedPair!!.first.status)
+        assertEquals("bob_1", decodedPair.first.carrierUid)
+        assertEquals(12.2f, decodedPair.first.x, 0.05f)
+        assertEquals(FpsFlagStatus.DROPPED, decodedPair.second.status)
+        assertEquals(-3.8f, decodedPair.second.x, 0.05f)
+
+        // Map voting winner resolution
+        val room = FpsRoomDoc(
+            roomId = "RM1",
+            hostUid = "u1",
+            mapId = FpsMapId.SANDSTONE.key,
+            mapVotes = mapOf(
+                "u1" to FpsMapId.SANDSTONE.key,
+                "u2" to FpsMapId.WAREHOUSE.key,
+                "u3" to FpsMapId.WAREHOUSE.key
+            )
+        )
+        assertEquals(FpsMapId.WAREHOUSE, room.winningMapId())
+        assertEquals(2, room.voteCountsByMap()[FpsMapId.WAREHOUSE])
+
+        // Attachments unlock by level and modify effective weapon stats
+        val fullLoadout = FpsLoadout(
+            primaryWeapon = FpsWeapon.RIFLE,
+            secondaryWeapon = FpsWeapon.PISTOL,
+            crosshairColor = FpsCrosshairColor.CYAN,
+            extendedMagEnabled = true,
+            silencerEnabled = true,
+            scopeEnabled = true
+        )
+        // At level 1 nothing is active
+        assertTrue(!fullLoadout.hasActiveExtMag(1))
+        assertTrue(!fullLoadout.hasActiveSilencer(1))
+        assertTrue(!fullLoadout.hasActiveScope(1))
+        assertEquals(FpsWeapon.RIFLE.magSize, fullLoadout.effectiveMagSize(FpsWeapon.RIFLE, 1))
+        // At level 4 all 3 attachments are active and boost stats
+        assertTrue(fullLoadout.hasActiveExtMag(4))
+        assertTrue(fullLoadout.hasActiveSilencer(4))
+        assertTrue(fullLoadout.hasActiveScope(4))
+        assertTrue(fullLoadout.effectiveMagSize(FpsWeapon.RIFLE, 4) > FpsWeapon.RIFLE.magSize)
+        assertTrue(fullLoadout.effectiveAdsFov(FpsWeapon.RIFLE, 4) < FpsWeapon.RIFLE.adsFov)
+        assertTrue(fullLoadout.effectiveRecoilPitch(FpsWeapon.RIFLE, 4) < FpsWeapon.RIFLE.recoilKickPitch)
+        assertTrue(fullLoadout.effectiveAdsSpread(FpsWeapon.RIFLE, 4) < FpsWeapon.RIFLE.adsSpreadDeg)
+    }
 }
-
-

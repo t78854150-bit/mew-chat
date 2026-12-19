@@ -22,8 +22,10 @@ class FpsGameEngine(
     val isOnline: Boolean,
     @Volatile var isHost: Boolean,
     initialGameMode: FpsGameMode = FpsGameMode.TDM,
+    initialMapId: FpsMapId = FpsMapId.SANDSTONE,
     initialBotDifficulty: BotDifficulty = BotDifficulty.NORMAL,
     initialLoadout: FpsLoadout = FpsLoadout(),
+    initialPlayerLevel: Int = 1,
     private val sound: FpsSoundEngine,
     private val onOnlineDamageEvent: ((victimUid: String, damage: Int, killerName: String, headshot: Boolean, weaponName: String) -> Unit)? = null,
     private val onOnlineGrenadeThrown: ((eventCsv: String) -> Unit)? = null,
@@ -53,14 +55,18 @@ class FpsGameEngine(
     @Volatile var settings: FpsSettings = FpsSettings()
     @Volatile var botDifficulty: BotDifficulty = initialBotDifficulty
     @Volatile var gameMode: FpsGameMode = initialGameMode
+    @Volatile var activeMapId: FpsMapId = initialMapId
     @Volatile var pingMs: Int = -1
     @Volatile var connectionState: FpsConnectionState = if (isOnline) FpsConnectionState.CONNECTED else FpsConnectionState.LOCAL
     @Volatile var reconnectAttempt: Int = 0
 
+    private var loadout: FpsLoadout = initialLoadout
+    private var playerLevel: Int = initialPlayerLevel.coerceAtLeast(1)
+
     private val players = LinkedHashMap<String, FpsPlayerState>()
     private val botMemories = HashMap<String, BotMemory>()
     private val gunGameTiers = HashMap<String, Int>()
-    private val pickupStates = ArrayList<FpsPickupState>(FpsMap.pickupSpots.size)
+    private val pickupStates = ArrayList<FpsPickupState>(12)
     private val grenades = ArrayList<FpsGrenade>(8)
     private var nextGrenadeId = 1L
 
@@ -103,6 +109,11 @@ class FpsGameEngine(
     private var pickupBannerAlpha = 0f
     private var tierUpBannerText = ""
     private var tierUpBannerAlpha = 0f
+    private var flagBannerText = ""
+    private var flagBannerAlpha = 0f
+    private var spectateIdx = 0
+    private var alphaFlag: FpsFlagState? = null
+    private var bravoFlag: FpsFlagState? = null
     private var walkPhase = 0f
     private var lastFootstepPhase = 0f
 
@@ -126,9 +137,10 @@ class FpsGameEngine(
 
     // Pre-allocated lists to avoid per-frame allocations inside the render snapshot
     private val playersSnapBuffer = ArrayList<FpsPlayerState>(10)
-    private val pickupsSnapBuffer = ArrayList<FpsPickupState>(10)
+    private val pickupsSnapBuffer = ArrayList<FpsPickupState>(12)
     private val grenadesSnapBuffer = ArrayList<FpsGrenade>(8)
     private val tagsBuffer = ArrayList<ProjectedEnemyTag>(10)
+    private val spectateCandidates = ArrayList<FpsPlayerState>(4)
 
     @Volatile
     private var snapshot = FpsRenderSnapshot(
@@ -165,10 +177,36 @@ class FpsGameEngine(
         private set
 
     init {
+        FpsMap.setActiveMap(initialMapId)
+        rebuildPickupsForActiveMap()
+        resetFlagsForActiveMap()
+        setupInitialRoster(emptyMap(), emptyMap())
+    }
+
+    private fun rebuildPickupsForActiveMap() {
+        pickupStates.clear()
         FpsMap.pickupSpots.forEach { spot ->
             pickupStates += FpsPickupState(spot = spot, available = true, respawnAtMs = 0L)
         }
-        setupInitialRoster(emptyMap(), emptyMap())
+    }
+
+    private fun resetFlagsForActiveMap() {
+        if (gameMode == FpsGameMode.CTF) {
+            val aSpot = FpsMap.flagSpotFor(FpsTeam.ALPHA)
+            val bSpot = FpsMap.flagSpotFor(FpsTeam.BRAVO)
+            alphaFlag = FpsFlagState(FpsTeam.ALPHA, FpsFlagStatus.HOME, aSpot.first, aSpot.second, "")
+            bravoFlag = FpsFlagState(FpsTeam.BRAVO, FpsFlagStatus.HOME, bSpot.first, bSpot.second, "")
+        } else {
+            alphaFlag = null
+            bravoFlag = null
+        }
+    }
+
+    private fun targetScoreForMode(): Int = when (gameMode) {
+        FpsGameMode.CTF -> FPS_CTF_TARGET_CAPTURES
+        FpsGameMode.GUN_GAME -> FpsWeapon.gunGameLadder.size
+        FpsGameMode.FFA -> matchSize.targetKills.coerceAtLeast(10)
+        FpsGameMode.TDM -> matchSize.targetKills
     }
 
     private fun isEnemyPair(a: FpsPlayerState, b: FpsPlayerState): Boolean {
@@ -178,12 +216,24 @@ class FpsGameEngine(
 
     private fun refillAllAmmo() {
         for (w in FpsWeapon.entries) {
-            ammoCounts[w.id] = w.magSize
+            ammoCounts[w.id] = loadout.effectiveMagSize(w, playerLevel)
         }
     }
 
-    fun applyLoadout(loadout: FpsLoadout) {
+    fun applyLoadout(newLoadout: FpsLoadout) = applyLoadoutAndLevel(newLoadout, playerLevel)
+
+    // Applies weapon selection plus level-gated attachments live
+    fun applyLoadoutAndLevel(newLoadout: FpsLoadout, newLevel: Int) {
         synchronized(lock) {
+            val prevMag = loadout.effectiveMagSize(currentWeapon, playerLevel)
+            loadout = newLoadout
+            playerLevel = newLevel.coerceAtLeast(1)
+            val nextMag = loadout.effectiveMagSize(currentWeapon, playerLevel)
+            if (nextMag > prevMag && ammoCounts[currentWeapon.id] == prevMag) {
+                ammoCounts[currentWeapon.id] = nextMag
+            } else {
+                ammoCounts[currentWeapon.id] = ammoCounts[currentWeapon.id].coerceAtMost(nextMag)
+            }
             if (gameMode == FpsGameMode.GUN_GAME) return
             val allowed = loadout.slotWeapons()
             if (currentWeapon !in allowed) {
@@ -192,6 +242,19 @@ class FpsGameEngine(
                 isScoped = false
             }
         }
+    }
+
+    // Cycles spectator camera to the previous/next alive teammate while dead in team matches
+    fun cycleSpectate(delta: Int) {
+        synchronized(lock) {
+            spectateIdx += delta
+        }
+    }
+
+    fun encodeCtfState(): String = synchronized(lock) {
+        val a = alphaFlag ?: return@synchronized ""
+        val b = bravoFlag ?: return@synchronized ""
+        FpsFlagState.encodePair(a, b)
     }
 
     fun setupInitialRoster(
@@ -299,7 +362,8 @@ class FpsGameEngine(
     fun startReload() {
         synchronized(lock) {
             if (isReloading || currentWeapon.isMelee) return
-            if (ammoCounts[currentWeapon.id] >= currentWeapon.magSize) return
+            val cap = loadout.effectiveMagSize(currentWeapon, playerLevel)
+            if (ammoCounts[currentWeapon.id] >= cap) return
             isReloading = true
             isScoped = false
             reloadStartMs = System.currentTimeMillis()
@@ -320,10 +384,29 @@ class FpsGameEngine(
 
     fun applyRemoteRoomState(room: FpsRoomDoc) {
         synchronized(lock) {
+            val remoteMap = room.resolvedMapId()
+            if (remoteMap != activeMapId) {
+                activeMapId = remoteMap
+                FpsMap.setActiveMap(remoteMap)
+                rebuildPickupsForActiveMap()
+                resetFlagsForActiveMap()
+            }
             botDifficulty = room.resolvedDifficulty()
+            val prevMode = gameMode
             gameMode = room.resolvedGameMode()
+            if (prevMode != gameMode) {
+                resetFlagsForActiveMap()
+            }
             alphaScore = maxOf(alphaScore, room.alphaScore)
             bravoScore = maxOf(bravoScore, room.bravoScore)
+            // Sync CTF flags from host on non-host clients
+            if (!isHost && gameMode == FpsGameMode.CTF && room.ctfState.isNotBlank()) {
+                val pair = FpsFlagState.decodePair(room.ctfState)
+                if (pair != null) {
+                    alphaFlag = pair.first
+                    bravoFlag = pair.second
+                }
+            }
             if (room.status == "FINISHED" && !matchFinished) {
                 matchFinished = true
                 if (gameMode.isFreeForAll) {
@@ -387,6 +470,7 @@ class FpsGameEngine(
                         )
                         if (remoteSelf.hp <= 0) {
                             myStreak = 0
+                            dropFlagIfCarriedBy(localUid)
                         }
                     }
                     continue
@@ -453,14 +537,16 @@ class FpsGameEngine(
             damageFlashAlpha = (damageFlashAlpha - dt * 2.4f).coerceAtLeast(0f)
             pickupBannerAlpha = (pickupBannerAlpha - dt * 1.1f).coerceAtLeast(0f)
             tierUpBannerAlpha = (tierUpBannerAlpha - dt * 0.85f).coerceAtLeast(0f)
+            flagBannerAlpha = (flagBannerAlpha - dt * 0.75f).coerceAtLeast(0f)
             uavBannerAlpha = (uavBannerAlpha - dt * 0.7f).coerceAtLeast(0f)
             uavRemainingSec = (uavRemainingSec - dt).coerceAtLeast(0f)
             if (damageIndicator.alpha > 0f) {
                 damageIndicator = damageIndicator.copy(alpha = (damageIndicator.alpha - dt * 0.9f).coerceAtLeast(0f))
             }
 
-            if (isReloading && (now - reloadStartMs) >= currentWeapon.reloadMs) {
-                ammoCounts[currentWeapon.id] = currentWeapon.magSize
+            val effReloadMs = loadout.effectiveReloadMs(currentWeapon, playerLevel)
+            if (isReloading && (now - reloadStartMs) >= effReloadMs) {
+                ammoCounts[currentWeapon.id] = loadout.effectiveMagSize(currentWeapon, playerLevel)
                 isReloading = false
             }
 
@@ -470,6 +556,9 @@ class FpsGameEngine(
 
             if (!isOnline || isHost) {
                 updateBots(dt, now)
+                if (gameMode == FpsGameMode.CTF && !matchFinished) {
+                    updateCtfFlags()
+                }
             }
 
             // Respawn countdowns & hit flash decay
@@ -544,33 +633,45 @@ class FpsGameEngine(
             rebuildRenderSnapshot()
 
             val curMe = players[localUid]
+            val spectatingTarget = resolveSpectateTarget(curMe)
             val board = if (gameMode.isFreeForAll) {
                 players.values.sortedWith(compareBy({ -it.kills }, { it.deaths }))
             } else {
                 players.values.sortedWith(compareBy({ it.team.ordinal }, { -it.kills }))
             }
+            val effReload = loadout.effectiveReloadMs(currentWeapon, playerLevel)
             hudState = FpsHudState(
+                mapId = activeMapId,
                 gameMode = gameMode,
                 localTeam = curMe?.team ?: localTeam,
                 hp = curMe?.hp ?: 0,
                 alive = curMe?.alive ?: false,
                 respawnSec = kotlin.math.ceil((curMe?.respawnTimerSec ?: 0f).toDouble()).toInt(),
+                spectatingUid = spectatingTarget?.uid,
+                spectatingName = spectatingTarget?.name,
+                spectatingHp = spectatingTarget?.hp ?: 0,
+                canCycleSpectate = spectateCandidates.size > 1,
                 weapon = currentWeapon,
                 ammoInMag = ammoCounts[currentWeapon.id],
+                effectiveMagSize = loadout.effectiveMagSize(currentWeapon, playerLevel),
                 grenadesLeft = grenadesLeft,
                 gunGameTier = gunGameTiers[localUid] ?: 0,
                 gunGameMaxTier = FpsWeapon.gunGameLadder.size,
                 tierUpBannerText = tierUpBannerText,
                 tierUpBannerAlpha = tierUpBannerAlpha,
+                alphaFlag = alphaFlag,
+                bravoFlag = bravoFlag,
+                flagBannerText = flagBannerText,
+                flagBannerAlpha = flagBannerAlpha,
                 isReloading = isReloading,
-                reloadProgress = if (isReloading && currentWeapon.reloadMs > 0L) {
-                    ((now - reloadStartMs).toFloat() / currentWeapon.reloadMs).coerceIn(0f, 1f)
+                reloadProgress = if (isReloading && effReload > 0L) {
+                    ((now - reloadStartMs).toFloat() / effReload).coerceIn(0f, 1f)
                 } else 0f,
                 isScoped = isScoped,
                 isCrouching = isCrouching,
                 alphaScore = alphaScore,
                 bravoScore = bravoScore,
-                targetKills = if (gameMode == FpsGameMode.GUN_GAME) FpsWeapon.gunGameLadder.size else matchSize.targetKills,
+                targetKills = targetScoreForMode(),
                 timeLeftSec = timeLeftSec.toInt(),
                 myKills = curMe?.kills ?: 0,
                 myDeaths = curMe?.deaths ?: 0,
@@ -815,17 +916,22 @@ class FpsGameEngine(
 
     private fun fireLocalWeapon(now: Long) {
         val me = players[localUid] ?: return
+        val silenced = loadout.hasActiveSilencer(playerLevel)
         lastFireMs = now
         if (!currentWeapon.isMelee) {
-            muzzleFlashMs = now
+            if (!silenced) muzzleFlashMs = now
             ammoCounts[currentWeapon.id] = (ammoCounts[currentWeapon.id] - 1).coerceAtLeast(0)
         }
-        recoilKick = if (currentWeapon.isMelee) 1.0f else 1.0f
-        sound.playWeaponShot(currentWeapon)
+        recoilKick = 1.0f
+        sound.playWeaponShot(currentWeapon, silenced = silenced)
         onHapticEvent?.invoke(HapticKind.SHOOT)
 
         val eyeY = me.y + if (isCrouching) FpsMap.EYE_HEIGHT_CROUCH else FpsMap.EYE_HEIGHT_STAND
-        val spreadDeg = if (isScoped) currentWeapon.adsSpreadDeg else currentWeapon.baseSpreadDeg
+        val spreadDeg = if (isScoped) {
+            loadout.effectiveAdsSpread(currentWeapon, playerLevel)
+        } else {
+            currentWeapon.baseSpreadDeg
+        }
 
         var hitAny = false
         var hitHead = false
@@ -882,8 +988,9 @@ class FpsGameEngine(
         }
 
         val cur = players[localUid] ?: return
+        val effRecoil = loadout.effectiveRecoilPitch(currentWeapon, playerLevel)
         players[localUid] = cur.copy(
-            pitchDeg = (cur.pitchDeg + currentWeapon.recoilKickPitch * 0.52f).coerceIn(-68f, 68f),
+            pitchDeg = (cur.pitchDeg + effRecoil * 0.52f).coerceIn(-68f, 68f),
             lastShotMs = now
         )
 
@@ -1043,6 +1150,14 @@ class FpsGameEngine(
                     }
                 }
                 BotState.PATROL -> {
+                    if (gameMode == FpsGameMode.CTF) {
+                        val goal = ctfBotObjectiveFor(bot)
+                        if (goal != null) {
+                            mem.waypointX = goal.first
+                            mem.waypointZ = goal.second
+                            mem.hasWaypoint = true
+                        }
+                    }
                     if (!mem.hasWaypoint) {
                         val wp = FpsMap.botWaypoints[rng.nextInt(FpsMap.botWaypoints.size)]
                         mem.waypointX = wp.first
@@ -1120,10 +1235,12 @@ class FpsGameEngine(
                 respawnTimerSec = 3.0f,
                 hitFlash = 1f
             )
+            dropFlagIfCarriedBy(victimUid)
             val updatedKiller = killer.copy(kills = killer.kills + 1)
             players[killerUid] = updatedKiller
 
-            if (!gameMode.isFreeForAll) {
+            // CTF scores come from flag captures, not kills
+            if (!gameMode.isFreeForAll && gameMode != FpsGameMode.CTF) {
                 if (killer.team == FpsTeam.ALPHA) alphaScore++ else bravoScore++
             }
             pushKillFeed(killer.name, killer.team, victim.name, victim.team, weaponName, headshot)
@@ -1151,6 +1268,9 @@ class FpsGameEngine(
                     if (alphaScore >= matchSize.targetKills) finishMatch(FpsTeam.ALPHA)
                     else if (bravoScore >= matchSize.targetKills) finishMatch(FpsTeam.BRAVO)
                 }
+                FpsGameMode.CTF -> {
+                    // Capturing flags awards score & victory in updateCtfFlags()
+                }
                 FpsGameMode.FFA -> {
                     if (updatedKiller.kills >= matchSize.targetKills) {
                         finishFfaMatch(updatedKiller)
@@ -1167,7 +1287,7 @@ class FpsGameEngine(
                         players[killerUid] = updatedKiller.copy(weaponId = nextWep.id)
                         if (killerUid == localUid) {
                             currentWeapon = nextWep
-                            ammoCounts[nextWep.id] = nextWep.magSize
+                            ammoCounts[nextWep.id] = loadout.effectiveMagSize(nextWep, playerLevel)
                             isReloading = false
                             isScoped = false
                             tierUpBannerText = "TIER ${nextTier + 1}/${FpsWeapon.gunGameLadder.size} • ${nextWep.shortName}!"
@@ -1180,6 +1300,126 @@ class FpsGameEngine(
         } else {
             players[victimUid] = victim.copy(hp = newHp, hitFlash = 1f)
         }
+    }
+
+    // Returns CTF objective coordinates so bots actively steal, return, and capture flags
+    private fun ctfBotObjectiveFor(bot: FpsPlayerState): Pair<Float, Float>? {
+        val ownFlag = if (bot.team == FpsTeam.ALPHA) alphaFlag else bravoFlag
+        val enemyFlag = if (bot.team == FpsTeam.ALPHA) bravoFlag else alphaFlag
+        val ownHome = FpsMap.flagSpotFor(bot.team)
+        return when {
+            enemyFlag?.status == FpsFlagStatus.CARRIED && enemyFlag.carrierUid == bot.uid -> ownHome
+            ownFlag?.status == FpsFlagStatus.DROPPED -> ownFlag.x to ownFlag.z
+            enemyFlag != null && enemyFlag.status != FpsFlagStatus.CARRIED -> enemyFlag.x to enemyFlag.z
+            else -> null
+        }
+    }
+
+    private fun dropFlagIfCarriedBy(uid: String) {
+        if (gameMode != FpsGameMode.CTF) return
+        val dead = players[uid] ?: return
+        val a = alphaFlag
+        if (a != null && a.status == FpsFlagStatus.CARRIED && a.carrierUid == uid) {
+            alphaFlag = a.copy(status = FpsFlagStatus.DROPPED, x = dead.x, z = dead.z, carrierUid = "")
+            showFlagBanner("BLUE FLAG DROPPED")
+        }
+        val b = bravoFlag
+        if (b != null && b.status == FpsFlagStatus.CARRIED && b.carrierUid == uid) {
+            bravoFlag = b.copy(status = FpsFlagStatus.DROPPED, x = dead.x, z = dead.z, carrierUid = "")
+            showFlagBanner("AMBER FLAG DROPPED")
+        }
+    }
+
+    private fun updateCtfFlags() {
+        var a = alphaFlag ?: return
+        var b = bravoFlag ?: return
+        val aHome = FpsMap.flagSpotFor(FpsTeam.ALPHA)
+        val bHome = FpsMap.flagSpotFor(FpsTeam.BRAVO)
+
+        // Sync carried coordinates with live carriers (drop if carrier vanished or died)
+        if (a.status == FpsFlagStatus.CARRIED) {
+            val c = players[a.carrierUid]
+            a = if (c != null && c.alive) a.copy(x = c.x, z = c.z) else a.copy(status = FpsFlagStatus.DROPPED, carrierUid = "")
+        }
+        if (b.status == FpsFlagStatus.CARRIED) {
+            val c = players[b.carrierUid]
+            b = if (c != null && c.alive) b.copy(x = c.x, z = c.z) else b.copy(status = FpsFlagStatus.DROPPED, carrierUid = "")
+        }
+
+        for (p in players.values) {
+            if (!p.alive) continue
+            val isAlpha = p.team == FpsTeam.ALPHA
+            val distA = dist2(p.x, p.z, a.x, a.z)
+            val distB = dist2(p.x, p.z, b.x, b.z)
+
+            if (isAlpha) {
+                if (a.status == FpsFlagStatus.DROPPED && distA < 2.8f) {
+                    a = a.copy(status = FpsFlagStatus.HOME, x = aHome.first, z = aHome.second, carrierUid = "")
+                    showFlagBanner("BLUE FLAG RETURNED")
+                    sound.playFlagReturn()
+                }
+                if (b.status != FpsFlagStatus.CARRIED && distB < 2.8f) {
+                    b = b.copy(status = FpsFlagStatus.CARRIED, x = p.x, z = p.z, carrierUid = p.uid)
+                    showFlagBanner("${p.name.uppercase()} TOOK AMBER FLAG!")
+                    sound.playFlagPickup()
+                }
+                if (b.status == FpsFlagStatus.CARRIED && b.carrierUid == p.uid &&
+                    a.status == FpsFlagStatus.HOME && dist2(p.x, p.z, aHome.first, aHome.second) < 3.2f
+                ) {
+                    alphaScore++
+                    b = b.copy(status = FpsFlagStatus.HOME, x = bHome.first, z = bHome.second, carrierUid = "")
+                    showFlagBanner("BLUE SQUAD CAPTURED THE FLAG!")
+                    sound.playFlagCapture()
+                    if (alphaScore >= FPS_CTF_TARGET_CAPTURES) finishMatch(FpsTeam.ALPHA)
+                }
+            } else {
+                if (b.status == FpsFlagStatus.DROPPED && distB < 2.8f) {
+                    b = b.copy(status = FpsFlagStatus.HOME, x = bHome.first, z = bHome.second, carrierUid = "")
+                    showFlagBanner("AMBER FLAG RETURNED")
+                    sound.playFlagReturn()
+                }
+                if (a.status != FpsFlagStatus.CARRIED && distA < 2.8f) {
+                    a = a.copy(status = FpsFlagStatus.CARRIED, x = p.x, z = p.z, carrierUid = p.uid)
+                    showFlagBanner("${p.name.uppercase()} TOOK BLUE FLAG!")
+                    sound.playFlagPickup()
+                }
+                if (a.status == FpsFlagStatus.CARRIED && a.carrierUid == p.uid &&
+                    b.status == FpsFlagStatus.HOME && dist2(p.x, p.z, bHome.first, bHome.second) < 3.2f
+                ) {
+                    bravoScore++
+                    a = a.copy(status = FpsFlagStatus.HOME, x = aHome.first, z = aHome.second, carrierUid = "")
+                    showFlagBanner("AMBER SQUAD CAPTURED THE FLAG!")
+                    sound.playFlagCapture()
+                    if (bravoScore >= FPS_CTF_TARGET_CAPTURES) finishMatch(FpsTeam.BRAVO)
+                }
+            }
+        }
+        alphaFlag = a
+        bravoFlag = b
+    }
+
+    private fun showFlagBanner(text: String) {
+        flagBannerText = text
+        flagBannerAlpha = 1f
+    }
+
+    private fun resolveSpectateTarget(me: FpsPlayerState?): FpsPlayerState? {
+        spectateCandidates.clear()
+        if (me == null || me.alive || gameMode.isFreeForAll || matchFinished) return null
+        for (p in players.values) {
+            if (p.uid != localUid && p.alive && p.team == me.team) {
+                spectateCandidates.add(p)
+            }
+        }
+        if (spectateCandidates.isEmpty()) return null
+        val idx = ((spectateIdx % spectateCandidates.size) + spectateCandidates.size) % spectateCandidates.size
+        return spectateCandidates[idx]
+    }
+
+    private fun dist2(x1: Float, z1: Float, x2: Float, z2: Float): Float {
+        val dx = x2 - x1
+        val dz = z2 - z1
+        return sqrt(dx * dx + dz * dz)
     }
 
     private fun finishMatch(winner: FpsTeam) {
@@ -1245,7 +1485,35 @@ class FpsGameEngine(
         val me = players[localUid] ?: return
         val eyeHeight = if (isCrouching) FpsMap.EYE_HEIGHT_CROUCH else FpsMap.EYE_HEIGHT_STAND
         val baseFov = settings.baseFovDeg.coerceIn(58f, 92f)
-        val targetFov = baseFov + (currentWeapon.adsFov - baseFov) * adsBlend
+        val effAdsFov = loadout.effectiveAdsFov(currentWeapon, playerLevel)
+        val targetFov = baseFov + (effAdsFov - baseFov) * adsBlend
+
+        // Follow alive teammate with a crisp over-the-shoulder spectate camera when dead in team modes
+        val spec = resolveSpectateTarget(me)
+        val camX: Float
+        val camY: Float
+        val camZ: Float
+        val camYaw: Float
+        val camPitch: Float
+        if (spec != null) {
+            val sr = Math.toRadians(spec.yawDeg.toDouble())
+            val rawCamX = spec.x - sin(sr).toFloat() * 3.1f
+            val rawCamZ = spec.z + cos(sr).toFloat() * 3.1f
+            val clamped = FpsMap.resolveMovement(spec.x, spec.y + 1.4f, spec.z, rawCamX, rawCamZ)
+            camX = clamped.first
+            camY = spec.y + 2.25f
+            camZ = clamped.second
+            camYaw = spec.yawDeg
+            camPitch = -10f
+        } else {
+            camX = me.x
+            camY = me.y + eyeHeight + if (me.alive) 0f else 1.8f
+            camZ = me.z
+            camYaw = me.yawDeg
+            camPitch = me.pitchDeg
+        }
+
+        val effReload = loadout.effectiveReloadMs(currentWeapon, playerLevel)
 
         playersSnapBuffer.clear()
         playersSnapBuffer.addAll(players.values)
@@ -1255,25 +1523,31 @@ class FpsGameEngine(
         grenadesSnapBuffer.addAll(grenades)
 
         snapshot = FpsRenderSnapshot(
-            localUid = localUid,
+            mapId = activeMapId,
+            localUid = if (spec != null) spec.uid else localUid,
             localAlive = me.alive,
-            camX = me.x,
-            camY = me.y + eyeHeight + if (me.alive) 0f else 1.8f,
-            camZ = me.z,
-            camYawDeg = me.yawDeg,
-            camPitchDeg = me.pitchDeg,
-            fovDeg = targetFov,
+            camX = camX,
+            camY = camY,
+            camZ = camZ,
+            camYawDeg = camYaw,
+            camPitchDeg = camPitch,
+            fovDeg = if (spec != null) 70f else targetFov,
             weapon = currentWeapon,
             isScoped = isScoped,
             adsBlend = adsBlend,
             isReloading = isReloading,
-            reloadProgress = if (isReloading && currentWeapon.reloadMs > 0L) {
-                ((System.currentTimeMillis() - reloadStartMs).toFloat() / currentWeapon.reloadMs).coerceIn(0f, 1f)
+            reloadProgress = if (isReloading && effReload > 0L) {
+                ((System.currentTimeMillis() - reloadStartMs).toFloat() / effReload).coerceIn(0f, 1f)
             } else 0f,
             walkPhase = walkPhase,
             recoilKick = recoilKick,
             muzzleFlashActive = !currentWeapon.isMelee && (System.currentTimeMillis() - muzzleFlashMs) in 0..65,
             enableShadows = settings.graphicsQuality.enableShadows,
+            silencerActive = loadout.hasActiveSilencer(playerLevel),
+            scopeActive = loadout.hasActiveScope(playerLevel),
+            extMagActive = loadout.hasActiveExtMag(playerLevel),
+            alphaFlag = alphaFlag,
+            bravoFlag = bravoFlag,
             players = playersSnapBuffer.toList(),
             pickups = pickupsSnapBuffer.toList(),
             grenades = grenadesSnapBuffer.toList(),

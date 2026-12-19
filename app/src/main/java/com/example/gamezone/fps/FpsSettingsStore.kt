@@ -26,6 +26,10 @@ class FpsSettingsStore(private val context: Context) {
         val PRIMARY_WEAPON = stringPreferencesKey("fps_loadout_primary")
         val SECONDARY_WEAPON = stringPreferencesKey("fps_loadout_secondary")
         val CROSSHAIR_COLOR = stringPreferencesKey("fps_loadout_crosshair_color")
+        // Weapon attachment toggles (gated by player level at runtime)
+        val EXT_MAG = booleanPreferencesKey("fps_loadout_ext_mag")
+        val SILENCER = booleanPreferencesKey("fps_loadout_silencer")
+        val SCOPE = booleanPreferencesKey("fps_loadout_scope")
     }
 
     val settingsFlow: Flow<FpsSettings> = context.fpsSettingsDataStore.data.map { prefs ->
@@ -49,7 +53,10 @@ class FpsSettingsStore(private val context: Context) {
         FpsLoadout(
             primaryWeapon = safePrimary,
             secondaryWeapon = safeSecondary,
-            crosshairColor = FpsCrosshairColor.fromKey(prefs[Keys.CROSSHAIR_COLOR])
+            crosshairColor = FpsCrosshairColor.fromKey(prefs[Keys.CROSSHAIR_COLOR]),
+            extendedMagEnabled = prefs[Keys.EXT_MAG] ?: false,
+            silencerEnabled = prefs[Keys.SILENCER] ?: false,
+            scopeEnabled = prefs[Keys.SCOPE] ?: false
         )
     }
 
@@ -71,6 +78,9 @@ class FpsSettingsStore(private val context: Context) {
             prefs[Keys.PRIMARY_WEAPON] = loadout.primaryWeapon.name
             prefs[Keys.SECONDARY_WEAPON] = loadout.secondaryWeapon.name
             prefs[Keys.CROSSHAIR_COLOR] = loadout.crosshairColor.key
+            prefs[Keys.EXT_MAG] = loadout.extendedMagEnabled
+            prefs[Keys.SILENCER] = loadout.silencerEnabled
+            prefs[Keys.SCOPE] = loadout.scopeEnabled
         }
     }
 }

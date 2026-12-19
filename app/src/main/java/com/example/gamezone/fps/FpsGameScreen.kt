@@ -35,9 +35,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Radar
@@ -143,6 +146,7 @@ fun FpsGameScreen(
     localTeam: FpsTeam,
     initialBotDifficulty: BotDifficulty = BotDifficulty.NORMAL,
     initialGameMode: FpsGameMode = FpsGameMode.TDM,
+    initialMapId: FpsMapId = FpsMapId.SANDSTONE,
     isOnline: Boolean,
     soundEnabled: Boolean,
     onToggleSound: () -> Unit,
@@ -157,6 +161,11 @@ fun FpsGameScreen(
     val settingsStore = remember(context) { FpsSettingsStore(context.applicationContext) }
     val fpsSettings by settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = FpsSettings())
     val loadout by settingsStore.loadoutFlow.collectAsStateWithLifecycle(initialValue = FpsLoadout())
+    val statsFlow = remember(localUid) {
+        if (localUid.isNotBlank()) repo.observeMyStats(localUid) else kotlinx.coroutines.flow.flowOf(null)
+    }
+    val myStats by statsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val playerLevel = (myStats?.level ?: 1).coerceAtLeast(1)
     val latestVibration by rememberUpdatedState(fpsSettings.vibrationEnabled)
     val latestLeftHanded by rememberUpdatedState(fpsSettings.leftHanded)
 
@@ -187,7 +196,7 @@ fun FpsGameScreen(
 
     var isHost by remember { mutableStateOf(!isOnline) }
     var engineRef: FpsGameEngine? = null
-    val engine = remember(roomId, matchSize, localUid, initialGameMode) {
+    val engine = remember(roomId, matchSize, localUid, initialGameMode, initialMapId) {
         FpsGameEngine(
             localUid = localUid,
             localName = localName,
@@ -197,6 +206,8 @@ fun FpsGameScreen(
             isHost = !isOnline,
             initialBotDifficulty = initialBotDifficulty,
             initialGameMode = initialGameMode,
+            initialMapId = initialMapId,
+            initialPlayerLevel = playerLevel,
             initialLoadout = loadout,
             sound = sound,
             onOnlineDamageEvent = { victimUid, dmg, killerName, headshot, weaponName ->
@@ -237,8 +248,8 @@ fun FpsGameScreen(
     LaunchedEffect(fpsSettings) {
         engine.settings = fpsSettings
     }
-    LaunchedEffect(loadout) {
-        engine.applyLoadout(loadout)
+    LaunchedEffect(loadout, playerLevel) {
+        engine.applyLoadoutAndLevel(loadout, playerLevel)
     }
 
     // Online Firestore sync loop with RTT ping measurement & automatic reconnect
@@ -305,6 +316,7 @@ fun FpsGameScreen(
                 alphaScore = if (isHost) engine.hudState.alphaScore else null,
                 bravoScore = if (isHost) engine.hudState.bravoScore else null,
                 pickupMask = if (isHost) engine.encodePickupMask() else null,
+                ctfState = if (isHost && engine.gameMode == FpsGameMode.CTF) engine.encodeCtfState() else null,
                 finishedWinner = if (isHost && engine.hudState.matchFinished) engine.hudState.winnerTeam else null
             )
             val rtt = (SystemClock.elapsedRealtime() - t0).toInt().coerceIn(1, 999)
@@ -645,13 +657,18 @@ fun FpsGameScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (hud.gameMode == FpsGameMode.TDM) {
+                    if (hud.gameMode == FpsGameMode.TDM || hud.gameMode == FpsGameMode.CTF) {
                         Text("CT ${hud.alphaScore}", color = FpsTeam.ALPHA.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             val m = hud.timeLeftSec / 60
                             val s = hud.timeLeftSec % 60
                             Text("%d:%02d".format(m, s), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("FIRST TO ${hud.targetKills}", color = Color(0xFFCBD5E1), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (hud.gameMode == FpsGameMode.CTF) "CAPTURES TO ${hud.targetKills}" else "FIRST TO ${hud.targetKills}",
+                                color = if (hud.gameMode == FpsGameMode.CTF) Color(0xFFFDE047) else Color(0xFFCBD5E1),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         Text("${hud.bravoScore} T", color = FpsTeam.BRAVO.color, fontSize = 16.sp, fontWeight = FontWeight.Black)
                     } else {
@@ -670,6 +687,72 @@ fun FpsGameScreen(
                         }
                         Text("TOP $leaderKills", color = Color(0xFFF59E0B), fontSize = 15.sp, fontWeight = FontWeight.Black)
                     }
+                }
+            }
+
+            val curAlphaFlag = hud.alphaFlag
+            val curBravoFlag = hud.bravoFlag
+            if (hud.gameMode == FpsGameMode.CTF && curAlphaFlag != null && curBravoFlag != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("fps_ctf_status_row")
+                ) {
+                    val aState = when (curAlphaFlag.status) {
+                        FpsFlagStatus.HOME -> "HOME"
+                        FpsFlagStatus.CARRIED -> "TAKEN"
+                        FpsFlagStatus.DROPPED -> "DROP"
+                    }
+                    val bState = when (curBravoFlag.status) {
+                        FpsFlagStatus.HOME -> "HOME"
+                        FpsFlagStatus.CARRIED -> "TAKEN"
+                        FpsFlagStatus.DROPPED -> "DROP"
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = FpsTeam.ALPHA.color.copy(alpha = 0.22f),
+                        modifier = Modifier.border(1.dp, FpsTeam.ALPHA.color.copy(alpha = 0.8f), CircleShape)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.Flag, contentDescription = null, tint = FpsTeam.ALPHA.color, modifier = Modifier.size(11.dp))
+                            Text("CT: $aState", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = FpsTeam.BRAVO.color.copy(alpha = 0.22f),
+                        modifier = Modifier.border(1.dp, FpsTeam.BRAVO.color.copy(alpha = 0.8f), CircleShape)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.Flag, contentDescription = null, tint = FpsTeam.BRAVO.color, modifier = Modifier.size(11.dp))
+                            Text("T: $bState", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+
+            if (hud.flagBannerAlpha > 0.06f && hud.flagBannerText.isNotBlank()) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1D4ED8).copy(alpha = hud.flagBannerAlpha.coerceIn(0f, 0.94f)),
+                    modifier = Modifier
+                        .border(1.dp, Color(0xFFFDE047), CircleShape)
+                        .testTag("fps_ctf_flag_banner")
+                ) {
+                    Text(
+                        text = hud.flagBannerText,
+                        color = Color(0xFFFDE047),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    )
                 }
             }
 
@@ -796,6 +879,17 @@ fun FpsGameScreen(
             }
         }
 
+        LaunchedEffect(hud.alive) {
+            if (!hud.alive) {
+                joyDx = 0f
+                joyDy = 0f
+                engine.moveForward = 0f
+                engine.moveRight = 0f
+                engine.firingHeld = false
+            }
+        }
+
+        if (hud.alive) {
         // 9. Smooth Move Joystick (flips to BottomEnd in Left-Handed mode)
         Box(
             contentAlignment = Alignment.Center,
@@ -869,7 +963,7 @@ fun FpsGameScreen(
                     text = when {
                         hud.weapon.isMelee -> "MELEE"
                         hud.isReloading -> "RELOAD…"
-                        else -> "${hud.ammoInMag}/${hud.weapon.magSize}"
+                        else -> "${hud.ammoInMag}/${hud.effectiveMagSize}"
                     },
                     color = Color(0xFFFDE047),
                     fontSize = 13.sp,
@@ -1071,52 +1165,115 @@ fun FpsGameScreen(
                 }
             }
         }
+        }
 
-        // 12. Death Recap + Respawn Countdown Overlay
+        // 12. Death Recap + Respawn Countdown + Teammate Spectate Overlay
         if (!hud.alive && !hud.matchFinished) {
             val recap = hud.deathRecap
+            val isSpectating = hud.spectatingUid != null
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.50f)),
-                contentAlignment = Alignment.Center
+                    .background(if (isSpectating) Color.Transparent else Color.Black.copy(alpha = 0.50f))
             ) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF0F172A).copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(if (isSpectating) 16.dp else 20.dp),
+                    color = Color(0xFF0F172A).copy(alpha = if (isSpectating) 0.86f else 0.94f),
                     modifier = Modifier
-                        .widthIn(min = 270.dp, max = 380.dp)
-                        .border(1.5.dp, Color(0xFFEF4444), RoundedCornerShape(20.dp))
+                        .align(if (isSpectating) Alignment.TopCenter else Alignment.Center)
+                        .padding(top = if (isSpectating) 62.dp else 0.dp)
+                        .widthIn(min = if (isSpectating) 240.dp else 270.dp, max = 380.dp)
+                        .border(1.5.dp, Color(0xFFEF4444), RoundedCornerShape(if (isSpectating) 16.dp else 20.dp))
                         .testTag("fps_death_recap_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 18.dp),
+                        modifier = Modifier.padding(horizontal = if (isSpectating) 18.dp else 26.dp, vertical = if (isSpectating) 10.dp else 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isSpectating) 3.dp else 6.dp)
                     ) {
-                        Text("ELIMINATED", color = Color(0xFFF87171), fontSize = 20.sp, fontWeight = FontWeight.Black)
+                        Text(
+                            text = "ELIMINATED",
+                            color = Color(0xFFF87171),
+                            fontSize = if (isSpectating) 15.sp else 20.sp,
+                            fontWeight = FontWeight.Black
+                        )
                         if (recap != null) {
                             Text(
-                                text = "By ${recap.killerName}",
+                                text = "By ${recap.killerName} • ${if (recap.headshot) "${recap.weaponName} HS" else recap.weaponName}",
                                 color = recap.killerTeam.color,
-                                fontSize = 15.sp,
+                                fontSize = if (isSpectating) 11.sp else 14.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF1E293B)
-                            ) {
+                        }
+                        Text(
+                            text = "Respawning in ${hud.respawnSec}s…",
+                            color = Color.White,
+                            fontSize = if (isSpectating) 11.sp else 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (isSpectating) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF0F172A).copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 18.dp)
+                            .border(1.5.dp, Color(0xFF38BDF8), CircleShape)
+                            .testTag("fps_spectate_bar")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            if (hud.canCycleSpectate) {
+                                IconButton(
+                                    onClick = { engine.cycleSpectate(-1) },
+                                    modifier = Modifier.testTag("fps_spectate_prev")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "Previous Teammate",
+                                        tint = Color(0xFF38BDF8)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(12.dp))
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = if (recap.headshot) "${recap.weaponName} • HEADSHOT" else recap.weaponName,
-                                    color = if (recap.headshot) Color(0xFFFDE047) else Color(0xFFE2E8F0),
+                                    text = "SPECTATING ${hud.spectatingName.orEmpty().uppercase()}",
+                                    color = Color(0xFFBAE6FD),
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${hud.spectatingHp} HP",
+                                    color = if (hud.spectatingHp > 35) Color(0xFF4ADE80) else Color(0xFFF87171),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                            if (hud.canCycleSpectate) {
+                                IconButton(
+                                    onClick = { engine.cycleSpectate(1) },
+                                    modifier = Modifier.testTag("fps_spectate_next")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Next Teammate",
+                                        tint = Color(0xFF38BDF8)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(12.dp))
+                            }
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text("Respawning in ${hud.respawnSec}s…", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1338,6 +1495,23 @@ private fun FpsMiniMapRadar(hud: FpsHudState, modifier: Modifier = Modifier) {
                     drawLine(Color(0xFF4ADE80), Offset(pt.x, pt.y - 2.6f), Offset(pt.x, pt.y + 2.6f), 1.8f)
                 } else {
                     drawRect(Color(0xFFFDE047), topLeft = Offset(pt.x - 2f, pt.y - 2f), size = Size(4f, 4f))
+                }
+            }
+
+            // Draw Capture the Flag markers as crisp diamonds when in CTF mode
+            if (hud.gameMode == FpsGameMode.CTF) {
+                val flags = listOfNotNull(hud.alphaFlag, hud.bravoFlag)
+                for (flag in flags) {
+                    val fp = toMap(flag.x, flag.z)
+                    val dPath = Path().apply {
+                        moveTo(fp.x, fp.y - 5.2f)
+                        lineTo(fp.x + 4.4f, fp.y)
+                        lineTo(fp.x, fp.y + 5.2f)
+                        lineTo(fp.x - 4.4f, fp.y)
+                        close()
+                    }
+                    drawPath(dPath, flag.team.color)
+                    drawPath(dPath, Color.White, style = Stroke(width = 1.2f))
                 }
             }
 

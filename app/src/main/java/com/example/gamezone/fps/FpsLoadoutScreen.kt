@@ -28,7 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -60,13 +62,22 @@ import kotlinx.coroutines.launch
  * primary weapon, secondary sidearm, always-equipped melee knife, and live crosshair preview.
  */
 @Composable
-fun FpsLoadoutScreen(onBack: () -> Unit) {
+fun FpsLoadoutScreen(
+    currentUid: String = "",
+    onBack: () -> Unit
+) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { FpsSettingsStore(context.applicationContext) }
+    val repo = remember(context) { FpsRepository(context.applicationContext) }
     val loadout by store.loadoutFlow.collectAsStateWithLifecycle(initialValue = FpsLoadout())
+    val statsFlow = remember(currentUid) {
+        if (currentUid.isNotBlank()) repo.observeMyStats(currentUid) else kotlinx.coroutines.flow.flowOf(null)
+    }
+    val stats by statsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val playerLevel = (stats?.level ?: 1).coerceAtLeast(1)
 
     fun updateLoadout(next: FpsLoadout) {
         scope.launch { store.saveLoadout(next) }
@@ -105,7 +116,7 @@ fun FpsLoadoutScreen(onBack: () -> Unit) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Weapon Loadout", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Saved automatically for TDM & Free-for-All", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                    Text("Level $playerLevel • Saved for TDM, CTF & FFA", color = Color(0xFF94A3B8), fontSize = 11.sp)
                 }
             }
 
@@ -256,6 +267,44 @@ fun FpsLoadoutScreen(onBack: () -> Unit) {
                     )
                 }
 
+                // Level-unlocked Weapon Attachments
+                item {
+                    SectionLabel("ATTACHMENTS (LEVEL UNLOCKS)")
+                }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FpsAttachmentId.entries.forEach { att ->
+                            val unlocked = att.isUnlocked(playerLevel)
+                            val active = when (att) {
+                                FpsAttachmentId.EXT_MAG -> loadout.extendedMagEnabled
+                                FpsAttachmentId.SILENCER -> loadout.silencerEnabled
+                                FpsAttachmentId.SCOPE -> loadout.scopeEnabled
+                            } && unlocked
+                            AttachmentCard(
+                                attachment = att,
+                                unlocked = unlocked,
+                                equipped = active,
+                                onToggle = {
+                                    if (!unlocked) {
+                                        Toast.makeText(
+                                            context,
+                                            "Reach Level ${att.unlockLevel} to unlock ${att.label}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        val next = when (att) {
+                                            FpsAttachmentId.EXT_MAG -> loadout.copy(extendedMagEnabled = !loadout.extendedMagEnabled)
+                                            FpsAttachmentId.SILENCER -> loadout.copy(silencerEnabled = !loadout.silencerEnabled)
+                                            FpsAttachmentId.SCOPE -> loadout.copy(scopeEnabled = !loadout.scopeEnabled)
+                                        }
+                                        updateLoadout(next)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
                 item {
                     Spacer(modifier = Modifier.height(6.dp))
                     Button(
@@ -364,5 +413,91 @@ private fun StatMiniBar(label: String, value: Float, color: Color, modifier: Mod
                 .height(6.dp)
                 .clip(CircleShape)
         )
+    }
+}
+
+@Composable
+private fun AttachmentCard(
+    attachment: FpsAttachmentId,
+    unlocked: Boolean,
+    equipped: Boolean,
+    onToggle: () -> Unit
+) {
+    val accent = if (equipped) Color(0xFF38BDF8) else Color(0xFFF59E0B)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = when {
+            equipped -> Color(0xFF38BDF8).copy(alpha = 0.16f)
+            !unlocked -> Color(0xFF0F172A).copy(alpha = 0.65f)
+            else -> Color(0xFF0F172A)
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .border(
+                width = if (equipped) 1.5.dp else 1.dp,
+                color = when {
+                    equipped -> Color(0xFF38BDF8)
+                    !unlocked -> Color.White.copy(alpha = 0.08f)
+                    else -> Color.White.copy(alpha = 0.14f)
+                },
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onToggle)
+            .testTag("fps_attachment_${attachment.key.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (unlocked) accent.copy(alpha = 0.18f) else Color(0xFF1E293B))
+            ) {
+                Icon(
+                    imageVector = if (unlocked) Icons.Default.Tune else Icons.Default.Lock,
+                    contentDescription = if (unlocked) attachment.label else "Locked until level ${attachment.unlockLevel}",
+                    tint = if (unlocked) accent else Color(0xFF64748B),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = attachment.label,
+                    color = if (unlocked) Color.White else Color(0xFF94A3B8),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = attachment.description,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = when {
+                    equipped -> Color(0xFF38BDF8)
+                    !unlocked -> Color(0xFF1E293B)
+                    else -> Color(0xFF334155)
+                }
+            ) {
+                Text(
+                    text = when {
+                        equipped -> "ON"
+                        !unlocked -> "LV ${attachment.unlockLevel}"
+                        else -> "OFF"
+                    },
+                    color = if (equipped) Color(0xFF0F172A) else Color(0xFFE2E8F0),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
     }
 }

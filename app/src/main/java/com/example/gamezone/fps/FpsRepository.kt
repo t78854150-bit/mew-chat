@@ -44,9 +44,11 @@ class FpsRepository(appContext: Context) {
         hostAvatarBase64: String,
         matchSize: FpsMatchSize,
         botDifficulty: BotDifficulty = BotDifficulty.NORMAL,
-        gameMode: FpsGameMode = FpsGameMode.TDM
+        gameMode: FpsGameMode = FpsGameMode.TDM,
+        mapId: FpsMapId = FpsMapId.SANDSTONE
     ): Result<FpsRoomDoc> = runCatching {
         val roomId = generateRoomCode()
+        FpsMap.setActiveMap(mapId)
         val spawn = FpsMap.spawnFor(FpsTeam.ALPHA, 0)
         val initialPlayer = FpsPlayerState(
             uid = hostUid,
@@ -54,18 +56,23 @@ class FpsRepository(appContext: Context) {
             team = FpsTeam.ALPHA,
             x = spawn.x, y = spawn.y, z = spawn.z, yawDeg = spawn.yawDeg
         )
-        val initialMask = "1".repeat(FpsMap.pickupSpots.size)
+        val initialMask = "1".repeat(FpsMap.mapData(mapId).pickupSpots.size)
         val targetKills = when (gameMode) {
+            FpsGameMode.CTF -> FPS_CTF_TARGET_CAPTURES
             FpsGameMode.GUN_GAME -> FpsWeapon.gunGameLadder.size
             FpsGameMode.FFA -> matchSize.targetKills.coerceAtLeast(10)
             FpsGameMode.TDM -> matchSize.targetKills
         }
+        val initialVotes = mapOf(hostUid to mapId.key)
         val payload = hashMapOf<String, Any>(
             "roomId" to roomId,
             "hostUid" to hostUid,
             "teamSize" to matchSize.teamSize,
             "status" to "WAITING",
             "gameMode" to gameMode.key,
+            "mapId" to mapId.key,
+            "mapVotes" to initialVotes,
+            "ctfState" to "",
             "botDifficulty" to botDifficulty.key,
             "alphaScore" to 0,
             "bravoScore" to 0,
@@ -89,6 +96,9 @@ class FpsRepository(appContext: Context) {
             teamSize = matchSize.teamSize,
             status = "WAITING",
             gameMode = gameMode.key,
+            mapId = mapId.key,
+            mapVotes = initialVotes,
+            ctfState = "",
             botDifficulty = botDifficulty.key,
             targetKills = targetKills,
             memberUids = listOf(hostUid),
@@ -179,12 +189,13 @@ class FpsRepository(appContext: Context) {
         ).await()
     }
 
-    // Host switches between TDM, FFA, and Gun Game while in the lobby
+    // Host switches between TDM, CTF, FFA, and Gun Game while in the lobby
     suspend fun updateGameMode(roomId: String, mode: FpsGameMode): Result<Unit> = runCatching {
         val cleanId = roomId.uppercase().trim()
         val snap = col.document(cleanId).get().await()
         val room = parseDoc(snap) ?: error("Room not found")
         val targetKills = when (mode) {
+            FpsGameMode.CTF -> FPS_CTF_TARGET_CAPTURES
             FpsGameMode.GUN_GAME -> FpsWeapon.gunGameLadder.size
             FpsGameMode.FFA -> room.matchSize().targetKills.coerceAtLeast(10)
             FpsGameMode.TDM -> room.matchSize().targetKills
@@ -198,13 +209,41 @@ class FpsRepository(appContext: Context) {
         ).await()
     }
 
-    suspend fun startMatch(roomId: String): Result<Unit> = runCatching {
+    // Any joined squad member can cast or change their map vote in the waiting lobby
+    suspend fun voteMap(roomId: String, uid: String, mapId: FpsMapId): Result<Unit> = runCatching {
         col.document(roomId.uppercase().trim()).update(
             mapOf(
-                "status" to "PLAYING",
+                "mapVotes.$uid" to mapId.key,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+    }
+
+    suspend fun selectMap(roomId: String, mapId: FpsMapId): Result<Unit> = runCatching {
+        col.document(roomId.uppercase().trim()).update(
+            mapOf(
+                "mapId" to mapId.key,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    // Locks in the winning map from lobby votes and starts the match
+    suspend fun startMatch(roomId: String): Result<FpsMapId> = runCatching {
+        val cleanId = roomId.uppercase().trim()
+        val snap = col.document(cleanId).get().await()
+        val room = parseDoc(snap) ?: error("Room not found")
+        val winnerMap = room.winningMapId()
+        val initMask = "1".repeat(FpsMap.mapData(winnerMap).pickupSpots.size)
+        col.document(cleanId).update(
+            mapOf(
+                "status" to "PLAYING",
+                "mapId" to winnerMap.key,
+                "pickupMask" to initMask,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        winnerMap
     }
 
     // Returns Result so the game loop can measure RTT ping and trigger auto-reconnect on failures.
@@ -215,6 +254,7 @@ class FpsRepository(appContext: Context) {
         alphaScore: Int? = null,
         bravoScore: Int? = null,
         pickupMask: String? = null,
+        ctfState: String? = null,
         grenadeEvent: String? = null,
         lastKillEvent: String? = null,
         finishedWinner: FpsTeam? = null
@@ -229,6 +269,7 @@ class FpsRepository(appContext: Context) {
         if (alphaScore != null) map["alphaScore"] = alphaScore.coerceIn(0, 100)
         if (bravoScore != null) map["bravoScore"] = bravoScore.coerceIn(0, 100)
         if (!pickupMask.isNullOrBlank()) map["pickupMask"] = pickupMask.take(32)
+        if (!ctfState.isNullOrBlank()) map["ctfState"] = ctfState.take(190)
         if (!grenadeEvent.isNullOrBlank()) map["grenadeEvent"] = grenadeEvent.take(140)
         if (!lastKillEvent.isNullOrBlank()) map["lastKillEvent"] = lastKillEvent.take(120)
         if (finishedWinner != null) {
@@ -503,6 +544,11 @@ class FpsRepository(appContext: Context) {
             teamSize = (d["teamSize"] as? Number)?.toInt()?.coerceIn(1, 4) ?: 2,
             status = (d["status"] as? String).orEmpty().ifBlank { "WAITING" },
             gameMode = (d["gameMode"] as? String).orEmpty().ifBlank { FpsGameMode.TDM.key },
+            mapId = (d["mapId"] as? String).orEmpty().ifBlank { FpsMapId.SANDSTONE.key },
+            mapVotes = (d["mapVotes"] as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) -> (k as? String)?.let { ks -> ks to (v as? String ?: FpsMapId.SANDSTONE.key) } }
+                ?.toMap().orEmpty(),
+            ctfState = (d["ctfState"] as? String).orEmpty(),
             botDifficulty = (d["botDifficulty"] as? String).orEmpty().ifBlank { BotDifficulty.NORMAL.key },
             alphaScore = (d["alphaScore"] as? Number)?.toInt() ?: 0,
             bravoScore = (d["bravoScore"] as? Number)?.toInt() ?: 0,

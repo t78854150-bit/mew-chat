@@ -77,7 +77,7 @@ fun FpsLobbyScreen(
     currentUid: String,
     chatItemsState: UiState<List<ChatListItem>>,
     onInviteToChat: (roomId: String, memberUids: List<String>, fpsRoomId: String, teamSize: Int) -> Unit,
-    onMatchStarted: (roomId: String, teamSize: Int, botDifficultyKey: String, gameModeKey: String) -> Unit,
+    onMatchStarted: (roomId: String, teamSize: Int, botDifficultyKey: String, gameModeKey: String, mapKey: String) -> Unit,
     onMinimizeToChat: () -> Unit,
     onExitFully: () -> Unit
 ) {
@@ -97,6 +97,9 @@ fun FpsLobbyScreen(
     val matchSize = FpsMatchSize.fromTeamSize(teamSize)
     val difficulty = activeRoom?.resolvedDifficulty() ?: BotDifficulty.NORMAL
     val gameMode = activeRoom?.resolvedGameMode() ?: FpsGameMode.TDM
+    val winningMap = activeRoom?.winningMapId() ?: FpsMapId.SANDSTONE
+    val myVoteMap = activeRoom?.mapVotes?.get(currentUid)?.let { FpsMapId.fromKey(it) }
+    val voteCounts = activeRoom?.voteCountsByMap().orEmpty()
 
     // Keep room live in background with 15-min auto-expiry
     LaunchedEffect(roomId, activeRoom?.hostUid) {
@@ -112,7 +115,8 @@ fun FpsLobbyScreen(
     // Auto-launch 3D FPS arena when host starts the match
     LaunchedEffect(activeRoom?.status) {
         if (activeRoom?.status == "PLAYING") {
-            onMatchStarted(roomId, teamSize, difficulty.key, gameMode.key)
+            val launchMap = activeRoom.resolvedMapId()
+            onMatchStarted(roomId, teamSize, difficulty.key, gameMode.key, launchMap.key)
         }
     }
 
@@ -339,6 +343,91 @@ fun FpsLobbyScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            // Map Selection & Live Voting strip (all squad members can vote)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF111C32),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.38f), RoundedCornerShape(14.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("VOTE MAP", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "Leading: ${winningMap.label}",
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FpsMapId.entries.forEach { mapOption ->
+                            val isMyVote = myVoteMap == mapOption
+                            val votes = voteCounts[mapOption] ?: 0
+                            val isLeading = winningMap == mapOption
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    isMyVote -> Color(0xFF10B981).copy(alpha = 0.28f)
+                                    isLeading -> Color(0xFF1E3A5F)
+                                    else -> Color(0xFF1E293B)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        width = if (isMyVote) 1.5.dp else 1.dp,
+                                        color = if (isMyVote) Color(0xFF34D399) else Color.White.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        scope.launch {
+                                            repo.voteMap(roomId, currentUid, mapOption)
+                                            if (isHost) repo.selectMap(roomId, mapOption)
+                                        }
+                                    }
+                                    .testTag("fps_lobby_map_${mapOption.key.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = mapOption.shortLabel,
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = mapOption.tag,
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "$votes vote${if (votes == 1) "" else "s"}",
+                                        color = if (votes > 0) Color(0xFF6EE7B7) else Color(0xFF64748B),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }

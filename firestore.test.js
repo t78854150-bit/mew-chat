@@ -680,6 +680,74 @@ test("Strike Zone 3D /fpsRooms allows 1v1-4v4 creation, join, host team swap, an
   await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).delete());
 });
 
+test("Strike Zone 3D /fpsRooms validates mapId, mapVotes, CTF targetKills, and ctfState sync", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+  const roomId = "CTF301";
+
+  const ctfPayload = {
+    roomId,
+    hostUid: ALICE,
+    teamSize: 2,
+    gameMode: "CTF",
+    mapId: "RIDGE_OUTPOST",
+    mapVotes: { [ALICE]: "RIDGE_OUTPOST" },
+    ctfState: "HOME,0.00,-34.00,|HOME,0.00,34.00,",
+    status: "WAITING",
+    alphaScore: 0,
+    bravoScore: 0,
+    targetKills: 3,
+    memberUids: [ALICE],
+    teamMap: { [ALICE]: "ALPHA" },
+    nameMap: { [ALICE]: "Alice" },
+    avatarMap: { [ALICE]: "" },
+    players: { [ALICE]: "Alice,ALPHA,-38.00,0.00,36.00,45.0,0.0,100,1,0,0,0,0,0" },
+    lastKillEvent: "",
+    winnerTeam: "",
+    createdAt: ts(),
+    updatedAt: ts(),
+  };
+
+  // Bogus mapId rejected
+  await assertFails(aliceDb.collection("fpsRooms").doc("BADMAP").set({ ...ctfPayload, roomId: "BADMAP", mapId: "FAKE_MAP" }));
+
+  // Valid CTF room with targetKills=3 and RIDGE_OUTPOST succeeds
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).set(ctfPayload));
+
+  // Bob joins and votes for WAREHOUSE
+  await assertSucceeds(bobDb.collection("fpsRooms").doc(roomId).update({
+    memberUids: [ALICE, BOB],
+    [`teamMap.${BOB}`]: "BRAVO",
+    [`nameMap.${BOB}`]: "Bob",
+    [`avatarMap.${BOB}`]: "",
+    [`players.${BOB}`]: "Bob,BRAVO,38.00,0.00,-36.00,225.0,0.0,100,1,0,0,0,0,0",
+    updatedAt: ts(),
+  }));
+  await assertSucceeds(bobDb.collection("fpsRooms").doc(roomId).update({
+    [`mapVotes.${BOB}`]: "WAREHOUSE",
+    updatedAt: ts(),
+  }));
+
+  // Host locks winning map & updates CTF flag sync state during match
+  await assertSucceeds(aliceDb.collection("fpsRooms").doc(roomId).update({
+    mapId: "WAREHOUSE",
+    status: "PLAYING",
+    ctfState: `CARRIED,2.50,-4.25,${BOB}|HOME,0.00,18.00,`,
+    updatedAt: ts(),
+  }));
+
+  // Intruder Eve cannot modify map votes or CTF state
+  await assertFails(eveDb.collection("fpsRooms").doc(roomId).update({
+    [`mapVotes.${EVE}`]: "SANDSTONE",
+    updatedAt: ts(),
+  }));
+  await assertFails(eveDb.collection("fpsRooms").doc(roomId).update({
+    ctfState: "HOME,0,0,|HOME,0,0,",
+    updatedAt: ts(),
+  }));
+});
+
 test("Strike Zone 3D /fpsStats allows owner-only writes, blocks tampering, and allows signed-in leaderboard reads", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE).firestore();

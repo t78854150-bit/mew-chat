@@ -36,6 +36,10 @@ class FpsSoundEngine {
     private val pistolPcm by lazy { synthPistolShot() }
     private val knifePcm by lazy { synthKnifeSwing() }
     private val tierUpPcm by lazy { synthTierUp() }
+    private val silencedPcm by lazy { synthSilencedShot() }
+    private val flagPickupPcm by lazy { synthFlagPickup() }
+    private val flagCapturePcm by lazy { synthFlagCapture() }
+    private val flagReturnPcm by lazy { synthFlagReturn() }
 
     fun unlock() {
         executor.execute {
@@ -43,7 +47,11 @@ class FpsSoundEngine {
         }
     }
 
-    fun playWeaponShot(weapon: FpsWeapon) {
+    fun playWeaponShot(weapon: FpsWeapon, silenced: Boolean = false) {
+        if (silenced && !weapon.isMelee) {
+            playAsync(silencedPcm)
+            return
+        }
         when (weapon) {
             FpsWeapon.RIFLE -> playAsync(riflePcm)
             FpsWeapon.SHOTGUN -> playAsync(shotgunPcm)
@@ -63,6 +71,9 @@ class FpsSoundEngine {
     fun playPickup() = playAsync(pickupPcm)
     fun playUavOnline() = playAsync(uavPcm)
     fun playTierUp() = playAsync(tierUpPcm)
+    fun playFlagPickup() = playAsync(flagPickupPcm)
+    fun playFlagCapture() = playAsync(flagCapturePcm)
+    fun playFlagReturn() = playAsync(flagReturnPcm)
 
     fun release() {
         runCatching { executor.shutdownNow() }
@@ -277,6 +288,32 @@ class FpsSoundEngine {
     // Bright Gun Game weapon promotion chime (~300ms)
     private fun synthTierUp(): ShortArray =
         synthChime(listOf(587.33 to 0f, 880.0 to 0.08f, 1174.66 to 0.16f), 0.30f, 0.28)
+
+    // Muffled suppressed puff for weapons equipped with the Silencer attachment (~85ms)
+    private fun synthSilencedShot(): ShortArray {
+        val n = (sampleRate * 0.085f).toInt()
+        val out = ShortArray(n)
+        val rng = Random(99)
+        for (i in 0 until n) {
+            val t = i.toFloat() / sampleRate
+            val puff = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 62.0)
+            val tick = sin(2.0 * PI * (150.0 - 80.0 * (t / 0.085)) * t) * exp(-t * 58.0)
+            out[i] = clamp((puff * 0.45 + tick * 0.42) * 0.22)
+        }
+        return out
+    }
+
+    // Crisp rising flag grab alert (~260ms)
+    private fun synthFlagPickup(): ShortArray =
+        synthChime(listOf(523.25 to 0f, 783.99 to 0.09f), 0.26f, 0.28)
+
+    // Celebratory team capture fanfare (~480ms)
+    private fun synthFlagCapture(): ShortArray =
+        synthChime(listOf(523.25 to 0f, 659.25 to 0.09f, 783.99 to 0.18f, 1046.5 to 0.27f), 0.48f, 0.30)
+
+    // Soft reassuring flag return chime (~220ms)
+    private fun synthFlagReturn(): ShortArray =
+        synthChime(listOf(659.25 to 0f, 523.25 to 0.08f), 0.22f, 0.24)
 
     private fun synthChime(notes: List<Pair<Double, Float>>, totalSec: Float, vol: Double): ShortArray {
         val n = (sampleRate * totalSec).toInt()
